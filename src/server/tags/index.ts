@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { and, eq, like, or } from "drizzle-orm";
 import { db } from "../../lib/db";
-import { tags, highlights } from "../../schema";
+import { captures, tags, highlights } from "../../schema";
 import { getAuthUserIdFromVercelReq } from "../../lib/auth";
 import { applyCors } from "../../lib/cors";
 
@@ -66,6 +66,36 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           } catch (e) {
             console.error(`Failed to cleanup tag ${id} from highlight ${h.id}:`, e);
           }
+        }
+
+        // Same cleanup for captures (best-effort: the table may not exist
+        // yet if migration 0004 has not been run).
+        try {
+          const capturesToUpdate = await db
+            .select({ id: captures.id, tagIds: captures.tagIds })
+            .from(captures)
+            .where(
+              and(
+                eq(captures.userId, userId),
+                or(
+                  like(captures.tagIds, `[${id}]`),
+                  like(captures.tagIds, `[${id},%`),
+                  like(captures.tagIds, `%,${id}]`),
+                  like(captures.tagIds, `%,${id},%`)
+                )
+              )
+            );
+          for (const c of capturesToUpdate) {
+            const tagIds = JSON.parse(c.tagIds || "[]");
+            if (Array.isArray(tagIds) && tagIds.includes(id)) {
+              await db
+                .update(captures)
+                .set({ tagIds: JSON.stringify(tagIds.filter((tid: number) => tid !== id)) })
+                .where(eq(captures.id, c.id));
+            }
+          }
+        } catch (e) {
+          console.error(`Failed to cleanup tag ${id} from captures:`, e);
         }
       }
 

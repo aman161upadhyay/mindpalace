@@ -1,7 +1,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
-import apiHandler from "M:/AI/Mind Palace/api/index.ts";
+import apiHandler from "../../api/index.ts";
 import { client } from "./db.local.ts";
 
 const PORT = Number(process.env.PORT || 3100);
@@ -10,7 +10,7 @@ const MIG = process.env.MIGRATIONS_DIR!;
 const MIME: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".json": "application/json", ".ico": "image/x-icon" };
 
 // Apply migrations the same way the owner will in Neon (plain SQL files, in order).
-const phase = process.env.LT_PHASE || "all"; // "old" = only 0001 (today's production), "all" = 0001..0003
+const phase = process.env.LT_PHASE || "all"; // "old" = only 0001, "all" = every migration in drizzle/
 for (const f of fs.readdirSync(MIG).filter((x) => x.endsWith(".sql")).sort()) {
   if (phase === "old" && !f.startsWith("0001")) continue;
   await client.exec(fs.readFileSync(path.join(MIG, f), "utf8"));

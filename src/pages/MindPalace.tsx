@@ -17,6 +17,7 @@ import {
   Globe,
   Highlighter,
   Loader2,
+  Mic,
   Plus,
   RotateCcw,
   Search,
@@ -1208,6 +1209,13 @@ export default function MindPalace() {
             <BookOpen className="w-4 h-4" />
             All Highlights
             <span className="ml-auto text-xs text-muted-foreground">{total}</span>
+          </button>
+          <button
+            onClick={() => navigate("/captures")}
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm hover:bg-sidebar-accent transition-colors text-sidebar-foreground"
+          >
+            <Mic className="w-4 h-4" />
+            Captures
           </button>
         </nav>
 

@@ -5,7 +5,9 @@ import me from "./auth/me";
 import register from "./auth/register";
 import resetPassword from "./auth/reset-password";
 import dailyHighlights from "./cron/daily-highlights";
+import captures from "./captures/index";
 import extension from "./extension/index";
+import folders from "./folders/index";
 import highlights from "./highlights/index";
 import tags from "./tags/index";
 import tokens from "./tokens/index";
@@ -21,7 +23,9 @@ const HANDLERS: Record<string, ApiHandler> = {
   "auth/register": register,
   "auth/reset-password": resetPassword,
   "cron/daily-highlights": dailyHighlights,
+  captures,
   extension,
+  folders,
   highlights,
   tags,
   tokens,
@@ -29,7 +33,7 @@ const HANDLERS: Record<string, ApiHandler> = {
 const LOADERS = HANDLERS;
 
 // Routes that accept /api/<name>/<id> (the id is exposed as req.query.id).
-const ID_ROUTES = new Set(["highlights", "tags", "tokens"]);
+const ID_ROUTES = new Set(["captures", "folders", "highlights", "tags", "tokens"]);
 
 export interface ResolvedRoute {
   key: string;

@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import crypto from "node:crypto";
 import fs from "node:fs";
-const require = createRequire("M:/AI/Mind Palace/package.json");
+const require = createRequire(new URL("../../package.json", import.meta.url));
 const bcrypt = require("bcryptjs");
 const BASE = "http://localhost:3100";
 let pass = 0, fail = 0;

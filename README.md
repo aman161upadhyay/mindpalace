@@ -2,6 +2,8 @@
 
 Save highlights from any web page with a Chrome extension, then search, tag, sort and export them from a web dashboard — including an **AI Brain Pack** you can load into NotebookLM, ChatGPT/Claude Projects, Obsidian or a private local AI.
 
+**Captures** (`/captures`, `audio-input` branch) adds the other half of the brain: diary entries, ideas and insights you dictate or type to an assistant, saved into folders (Diary, Ideas, Insights, Power, People…) with tags via a token-authenticated API or the MCP server in [`mcp/`](mcp/README.md). Text only — no audio is stored.
+
 **Website:** https://themindpalace.org · **Chrome extension:** [Mind Palace on the Chrome Web Store](https://chromewebstore.google.com/detail/mind-palace/hfjlflceaophbbeadanbpibaaidbjoao)
 
 **Everything about how the project works — architecture, features, deployment, environment, tests, decisions — is in [`CONTEXT.md`](CONTEXT.md).**

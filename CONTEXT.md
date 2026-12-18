@@ -1,6 +1,6 @@
 # Mind Palace — Project Context
 
-> **The single source of truth for this repository.** Everything older (`DEV_NOTES.md`, `HANDOFF_SUMMARY.md`, `PROJECT_DOCUMENTATION.md`, `IMPLEMENTATION_PLAN.md`, `docs/production-readiness-status.md`, `docs/superpowers/**`, `todo.md`, …) describes earlier states of the project and is superseded by this file. Last updated: 2026-10-20 (v2.0 release, extension 1.2.0).
+> **The single source of truth for this repository.** Everything older (`DEV_NOTES.md`, `HANDOFF_SUMMARY.md`, `PROJECT_DOCUMENTATION.md`, `IMPLEMENTATION_PLAN.md`, `docs/production-readiness-status.md`, `docs/superpowers/**`, `todo.md`, …) describes earlier states of the project and is superseded by this file. Last updated: 2026-12-18 (`audio-input` branch: Captures module — not yet deployed; production is still the 2026-10-20 v2.0 release, extension 1.2.0).
 >
 > This file is public (the repository is public). Account IDs, user lists, connection strings and other private details are deliberately **not** here; they live in the owner's private notes and in the Vercel / Neon / Cloudflare dashboards.
 
@@ -8,7 +8,7 @@
 
 ## 1. What this is
 
-**Mind Palace** lets people build a personal "AI brain" from what they read online. A Chrome extension saves any highlighted text (shortcut `Ctrl+Shift+S`, right-click menu, or a floating Save button); a web dashboard stores, searches, tags, sorts and exports it. The export ("**AI Brain Pack**") is shaped for NotebookLM, ChatGPT / Claude Projects, Obsidian and private local AI (Ollama + AnythingLLM). Target users: students and researchers (it started as a Harvard Business School class project, DSAIL, and is shared with a small trusted group).
+**Mind Palace** lets people build a personal "AI brain" from what they read online — and, with **Captures** (`audio-input` branch), from what they think: diary entries, ideas and insights dictated or typed to an assistant (e.g. Muse) and saved into folders with tags, separate from web highlights. A Chrome extension saves any highlighted text (shortcut `Ctrl+Shift+S`, right-click menu, or a floating Save button); a web dashboard stores, searches, tags, sorts and exports it. The export ("**AI Brain Pack**") is shaped for NotebookLM, ChatGPT / Claude Projects, Obsidian and private local AI (Ollama + AnythingLLM). Target users: students and researchers (it started as a Harvard Business School class project, DSAIL, and is shared with a small trusted group).
 
 | | |
 |---|---|
@@ -38,8 +38,8 @@ Vercel Cron (13:00 UTC) ──Bearer secret─▶ /api/cron/daily-highlights    
 ```
 
 * **Single function.** `api/index.ts` is the only file in `api/`. `vercel.json` rewrites `/api/:path*` to `/api?__route=:path*`; `src/server/router.ts` maps the path to a handler in `src/server/**`. (Old URLs such as `/api/extension/save`, `/api/extension/recent`, `/api/tags/:id`, `/api/tokens/:id`, `/api/highlights/:id` are resolved by the router.) Handlers use **static imports** — lazy `import()` of extensionless paths failed on Vercel with `ERR_MODULE_NOT_FOUND`. The database client (`src/lib/db.ts`) and the Resend client are created on first use so one missing variable cannot crash every route.
-* **Frontend:** React 19, Vite 8, TypeScript 6, Tailwind CSS 4, wouter (routing), sonner (toasts), lucide-react (icons). Routes: `/`, `/login`, `/register`, `/forgot-password`, `/mind-palace` (dashboard), `/settings`, `/faq`, `/privacy`, `/contact`, 404.
-* **Auth:** JWT (HS256, 30 days) in the HttpOnly cookie `hc_session` (`SameSite=Lax`, `Secure` in production, host-only, so users sign in again on a new domain). The Chrome extension authenticates with a per-user **API token** (`hc_…`) instead of the cookie.
+* **Frontend:** React 19, Vite 8, TypeScript 6, Tailwind CSS 4, wouter (routing), sonner (toasts), lucide-react (icons). Routes: `/`, `/login`, `/register`, `/forgot-password`, `/mind-palace` (dashboard), `/captures` (Captures), `/settings`, `/faq`, `/privacy`, `/contact`, 404.
+* **Auth:** JWT (HS256, 30 days) in the HttpOnly cookie `hc_session` (`SameSite=Lax`, `Secure` in production, host-only, so users sign in again on a new domain). The Chrome extension authenticates with a per-user **API token** (`hc_…`) instead of the cookie; the Captures API accepts the same token (`Authorization: Bearer hc_…`) so assistants/MCP clients can save entries.
 * **Topics:** the server auto-labels highlights with keyword "topics" (AI, Security, Design, Engineering, Business, Science, Writing, Health) via `src/lib/keyword-tags.ts`; user tags are separate.
 * **Soft delete:** deleting a highlight sets `deleted_at`; Trash lists those rows. Every read path filters `deleted_at IS NULL`.
 
@@ -54,26 +54,30 @@ Vercel Cron (13:00 UTC) ──Bearer secret─▶ /api/cron/daily-highlights    
 | `src/server/highlights/export-format.ts` | Pure helpers: safe filenames, YAML/CSV/Markdown escaping, AI Brain Pack builder |
 | `src/server/extension/index.ts` | Extension endpoints (`GET` recent, `POST` save) |
 | `src/server/tags/`, `tokens/`, `cron/` | Tags, API tokens, daily-highlights email |
+| `src/server/captures/`, `folders/` | Captures + capture folders (cookie or API-token auth); `captures/shared.ts` holds auth/folder/tag resolution |
+| `mcp/` | Dependency-free MCP server (`add_to_mind_palace`, folder list, capture search) wrapping the captures API; see `mcp/README.md` |
 | `src/lib/` | `db.ts`, `auth.ts`, `cors.ts`, `rate-limit.ts`, `keyword-tags.ts`, `import-parsers.ts` (X/Reddit/CSV/JSON parsers) |
 | `src/schema.ts` | Drizzle schema (source of truth for tables) |
 | `src/pages/`, `src/components/`, `src/contexts/` | The SPA |
 | `extension/` | The Chrome extension source (this folder is what gets zipped) |
-| `drizzle/` | SQL migrations (`0001_init`, `0002_integrations`, `0003_soft_delete`) |
+| `drizzle/` | SQL migrations (`0001_init`, `0002_integrations`, `0003_soft_delete`, `0004_captures`) |
 | `scripts/` | Checks and the local test rig (see §8), `make-reset-sql.mjs` |
 | `vercel.json` | Cron, CORS header, 308 redirects from old hosts, rewrites |
 | `Mind_Palace_Playbook/` | Business strategy research (not code) |
 
 ### Database schema (Postgres)
 
-`users` (id, username, email, password_hash, theme, daily_email_enabled, notion_token, notion_database_id, notion_last_sync, timestamps) · `api_tokens` (user_id → users, token, label) · `tags` (user_id, name, color) · `highlights` (user_id, text, source_url, page_title ≤512, domain ≤255, notes, tag_ids JSON-in-varchar, metadata_tags JSON-in-varchar, created_at, updated_at, **deleted_at**). Foreign keys cascade on user delete. `tag_ids` is a JSON string, not a join table (known limitation; filters use exact LIKE patterns).
+`users` (id, username, email, password_hash, theme, daily_email_enabled, notion_token, notion_database_id, notion_last_sync, timestamps) · `api_tokens` (user_id → users, token, label) · `tags` (user_id, name, color) · `highlights` (user_id, text, source_url, page_title ≤512, domain ≤255, notes, tag_ids JSON-in-varchar, metadata_tags JSON-in-varchar, created_at, updated_at, **deleted_at**) · `folders` (user_id, name, color, sort_order, timestamps) · `captures` (user_id, folder_id → folders ON DELETE SET NULL, title ≤512, body, kind, source, tag_ids JSON-in-varchar, timestamps, **deleted_at**). Foreign keys cascade on user delete. `tag_ids` is a JSON string, not a join table (known limitation; filters use exact LIKE patterns).
 
-**Migrations** (run in the Neon SQL editor, in order, all idempotent): `0001_init.sql`, `0002_integrations.sql` (Notion columns), `0003_soft_delete.sql` (`highlights.deleted_at`). **Run migrations before deploying code that needs them** — code that selects a column that does not exist returns HTTP 500 on every query of that table.
+**Migrations** (run in the Neon SQL editor, in order, all idempotent): `0001_init.sql`, `0002_integrations.sql` (Notion columns), `0003_soft_delete.sql` (`highlights.deleted_at`), `0004_captures.sql` (`folders` + `captures` tables and indexes; `audio-input` branch, not yet run in production). **Run migrations before deploying code that needs them** — code that selects a column that does not exist returns HTTP 500 on every query of that table.
 
 ## 4. Features
 
 **Dashboard** — highlights as cards (Lexend, non-italic, one-click trash icon), wide two-column detail window (edit text, notes, tags), **sort** (Newest first — default, Oldest first, By website; remembered per browser) and **date filter** (Any time / Today / Last 7 / Last 30 days) with headings *Today / Yesterday / Earlier this week / Earlier this month / Month Year*, search (text, title, notes, domain; case-insensitive), filters by website, tag and topic, pagination (30 per page), **Trash** (restore, delete forever instantly, **Empty Trash** with one confirmation), phone layout (sidebar overlay), Escape closes windows.
 
-**Export** (Export in the sidebar) — **AI Brain Pack** (ZIP: one Markdown note per source page in `sources/`, `sources.md` index, `highlights.jsonl`, `README.md` with NotebookLM / ChatGPT-Claude Projects / Obsidian / local-AI steps), JSON, Markdown, Obsidian (ZIP; group by topic/tag/domain/source/all), Notion CSV. Filenames are cross-platform safe; YAML and CSV are escaped; spreadsheet formulas are neutralised. Large libraries: serverless responses are limited to ~4.5 MB (≈4,500 highlights as JSON) — paginated export is a known future item.
+**Captures** (`/captures`, `audio-input` branch) — the owner's own dictated/typed entries, separate from highlights: folders (starter set Diary, Ideas, Insights, Power, People, created lazily; user folders can be added/deleted — deleting a folder unfiles its captures, never deletes them), tags (shared with highlights), kind (diary/idea/insight/note/task/person/thought), source (muse-audio/muse-text/mcp/manual/…), search, folder/tag filters, edit, soft-delete Trash with restore/purge, manual entry form. **Ingestion API:** `POST /api/captures` with cookie or `Authorization: Bearer hc_…`, body `{ text, title?, folderName?|folderId?, tags?: string[], kind?, source? }` — named folders/tags are created if missing, title is derived from the first line if omitted, folder defaults from kind (diary→Diary, idea→Ideas, insight→Insights, person→People) else Inbox. `GET /api/captures?q=&folderId=&tagId=&kind=`, `GET/PATCH/DELETE /api/captures/:id` (PATCH `?action=restore`, DELETE `?action=purge` from trash), `GET/POST /api/folders`, `PATCH/DELETE /api/folders/:id`. **MCP:** `mcp/mind-palace-captures.mjs` (dependency-free stdio server, token via `MIND_PALACE_API_TOKEN` env) exposes `add_to_mind_palace`, `list_mind_palace_folders`, `search_mind_palace_captures` — see `mcp/README.md`. Text only; no audio is stored, and the app itself still sends nothing to any AI service (the assistant the user is speaking to does the transcription and the saving).
+
+**Export** (Export in the sidebar) — **AI Brain Pack** (ZIP: one Markdown note per source page in `sources/`, `sources.md` index, `highlights.jsonl`, plus captures as one Markdown note per folder in `captures/` and `captures.jsonl` when any exist, `README.md` with NotebookLM / ChatGPT-Claude Projects / Obsidian / local-AI steps), JSON, Markdown, Obsidian (ZIP; group by topic/tag/domain/source/all), Notion CSV. Filenames are cross-platform safe; YAML and CSV are escaped; spreadsheet formulas are neutralised. Large libraries: serverless responses are limited to ~4.5 MB (≈4,500 highlights as JSON) — paginated export is a known future item.
 
 **Import** (Import in the sidebar) — X/Twitter archive files (`like.js`, `bookmark.js`, `tweets.js`, as-is), Reddit data export CSV / JSON listings, Mind Palace JSON / JSONL / Notion CSV, generic CSV (real RFC-4180 parser; comma, semicolon or tab). Keeps tags and saved dates, skips duplicates (same URL + text), sends big files in batches of 500.
 
@@ -123,7 +127,7 @@ Commands (repo root): `npm run build` (tsc + vite), `npm run typecheck:api`, `np
 
 ## 9. Security model and known gaps
 
-Done: HttpOnly Secure cookies; bcrypt (cost 12); every query scoped by user id; no `dangerouslySetInnerHTML`; email HTML escaped; spreadsheet-formula guard in CSV; per-route and per-account rate limits (login 100/min per network + 10/min per account, register 30/min, reset 10/min per network + 5/hour per account, extension save 300/min per network + 30/min per token, import 30/min per user); bridge restricted to trusted origins; `.gitignore` + `.vercelignore` for secrets; extension permissions minimal.
+Done: HttpOnly Secure cookies; bcrypt (cost 12); every query scoped by user id; no `dangerouslySetInnerHTML`; email HTML escaped; spreadsheet-formula guard in CSV; per-route and per-account rate limits (login 100/min per network + 10/min per account, register 30/min, reset 10/min per network + 5/hour per account, extension save 300/min per network + 30/min per token, captures create 300/min per network + 60/min per user, import 30/min per user); bridge restricted to trusted origins; `.gitignore` + `.vercelignore` for secrets; extension permissions minimal.
 
 Known gaps (accepted for now): password reset needs only username + email (no emailed code — needs a verified Resend domain); rate limits are in memory per function instance (use Upstash/Redis for real enforcement); no session revocation (JWT lives 30 days; logout only clears the cookie); API and Notion tokens stored in plaintext; register reveals whether a username/email exists; `npm audit` reports build-time issues via `@vercel/node`; the daily email only reaches the Resend account owner (sandbox sender).
 
@@ -131,7 +135,8 @@ Known gaps (accepted for now): password reset needs only username + email (no em
 
 ## 10. Decisions and why
 
-* **No AI chat.** An "Ask AI" feature (Google Vertex) was built in a sibling prototype and removed on purpose: the owner doesn't want an LLM connected, and the Google project had billing disabled. Nothing is sent to any AI service; the Privacy page says so.
+* **No AI chat.** An "Ask AI" feature (Google Vertex) was built in a sibling prototype and removed on purpose: the owner doesn't want an LLM connected, and the Google project had billing disabled. Nothing is sent to any AI service; the Privacy page says so. Captures keeps this boundary: an external assistant the user chooses to speak to transcribes and saves text through the token-authenticated API; Mind Palace itself calls no AI service.
+* **Captures are separate tables, not highlights.** Dictated entries have no source URL/domain and would pollute highlight search, stats and exports; separate `folders`/`captures` tables (sharing `tags` and the AI Brain Pack) keep both libraries clean. Text only — audio is never stored.
 * **One serverless function** instead of 11 — frees function slots on the Hobby plan; handlers load statically, clients lazily.
 * **Password reset by username + email** kept by owner's choice for ease of use, with strict per-account limits; upgrade path = emailed one-time codes.
 * **PDF saving via clipboard** because Chrome exposes no PDF selection to extensions; adds no permissions.
@@ -140,10 +145,11 @@ Known gaps (accepted for now): password reset needs only username + email (no em
 
 ## 11. History
 
-Apr 2026 v1.0 submitted for the DSAIL final (Vercel `*.vercel.app` URLs, Chrome Web Store submission). May–Jun v1.1.0 published; v1.2 added Obsidian/Notion/Twitter-Reddit import. Oct 2026 **v2.0**: custom domain `themindpalace.org`, trash, sorting, AI Brain Pack, rewritten import/export, single-function API, per-account limits, password show/hide, PDF clipboard shortcut, extension 1.2.0 (fewer permissions, secure bridge), council review (extension, web QA, export/import, security) and a full local test rig.
+Apr 2026 v1.0 submitted for the DSAIL final (Vercel `*.vercel.app` URLs, Chrome Web Store submission). May–Jun v1.1.0 published; v1.2 added Obsidian/Notion/Twitter-Reddit import. Oct 2026 **v2.0**: custom domain `themindpalace.org`, trash, sorting, AI Brain Pack, rewritten import/export, single-function API, per-account limits, password show/hide, PDF clipboard shortcut, extension 1.2.0 (fewer permissions, secure bridge), council review (extension, web QA, export/import, security) and a full local test rig. Dec 2026 **`audio-input` branch**: Captures module (folders/captures tables, `/captures` page, token-authenticated ingestion API, MCP server, AI Brain Pack inclusion) — built and tested locally, **not yet deployed** (needs migration `0004_captures.sql` in Neon, then the §7 deploy runbook).
 
 ## 12. Open items / roadmap
 
+0. Deploy Captures (`audio-input`): run `0004_captures.sql` in Neon, deploy per §7, create an API token for the assistant/MCP, smoke-test `POST /api/captures`.
 1. Verify a Resend sending domain (Cloudflare DNS) → daily email for everyone and emailed reset codes.
 2. Shared rate limiting (Upstash Redis), session revocation (`token_version`), hash API/Notion tokens.
 3. Paginated export + streaming for very large libraries; Notion sync dedupe/batching.

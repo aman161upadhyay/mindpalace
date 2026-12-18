@@ -75,5 +75,20 @@ ok("Mind Palace's own Notion CSV re-imports (text, url, tags, date)", nc.items.l
 const jsonlImport = parsers.parseJsonItems(pack.find((f: any) => f.filename === "highlights.jsonl").content);
 ok("AI pack highlights.jsonl re-imports (3 items with tags + savedAt)", jsonlImport.items.length === 3 && jsonlImport.items[0].tags?.length === 2 && !!jsonlImport.items[0].createdAt, JSON.stringify(jsonlImport.items[0]).slice(0, 150));
 
+// ── captures in the AI pack ──
+const capturePack = fmt.buildAiPack([nasty], new Date("2026-12-18T00:00:00Z"), [
+  { id: 1, title: "Glacier day", body: "Today I did the glacier navigation trip in Chile.\n---\n# not a heading", folder: "Diary", kind: "diary", source: "muse-audio", tags: ["Chile"], createdAt: "2026-12-18T13:00:00Z" },
+  { id: 2, title: "Earlier entry", body: "First day in Patagonia.", folder: "Diary", kind: "diary", source: "muse-audio", tags: [], createdAt: "2026-12-16T13:00:00Z" },
+  { id: 3, title: "An idea", body: "Voice-first capture for everything.", folder: "Ideas", kind: "idea", source: "mcp", tags: ["product"], createdAt: "2026-12-17T13:00:00Z" },
+]);
+const captureNames = capturePack.map((f: any) => f.filename);
+ok("AI pack includes captures/ folder notes + captures.jsonl", ["captures/Diary.md", "captures/Ideas.md", "captures.jsonl"].every((n) => captureNames.includes(n)), captureNames.join(", "));
+const diaryNote = capturePack.find((f: any) => f.filename === "captures/Diary.md").content as string;
+ok("diary note is chronological (earlier entry first)", diaryNote.indexOf("Earlier entry") < diaryNote.indexOf("Glacier day"), diaryNote.slice(0, 300));
+ok("capture body rule/heading lines are escaped", diaryNote.includes("\\---") && diaryNote.includes("\\# not a heading"), diaryNote);
+const capturesJsonl = capturePack.find((f: any) => f.filename === "captures.jsonl").content.trim().split("\n").map((l: string) => JSON.parse(l));
+ok("captures.jsonl has folder/kind/source/tags", capturesJsonl.length === 3 && capturesJsonl[0].folder === "Diary" && capturesJsonl[0].source === "muse-audio" && capturesJsonl[0].tags[0] === "Chile", JSON.stringify(capturesJsonl[0]).slice(0, 150));
+ok("AI pack without captures has no captures files (back-compat)", !names2.some((n: string) => n.startsWith("captures")), names2.join(", "));
+
 console.log(`\nSUMMARY: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

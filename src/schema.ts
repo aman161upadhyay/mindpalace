@@ -73,3 +73,43 @@ export const highlights = pgTable("highlights", {
 
 export type Highlight = typeof highlights.$inferSelect;
 export type InsertHighlight = typeof highlights.$inferInsert;
+
+// ─── Capture folders ────────────────────────────────────────────────────────
+// Folders organise the owner's own captures (diary entries, ideas, insights…),
+// kept separate from web highlights. See CONTEXT.md §4 (Captures).
+
+export const folders = pgTable("folders", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  name: varchar("name", { length: 64 }).notNull(),
+  color: varchar("color", { length: 7 }).notNull().default("#6366f1"),
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export type Folder = typeof folders.$inferSelect;
+export type InsertFolder = typeof folders.$inferInsert;
+
+// ─── Captures ───────────────────────────────────────────────────────────────
+// Text the owner dictated or typed to an assistant (or entered manually),
+// saved into a folder with tags. Text only — no audio is stored.
+
+export const captures = pgTable("captures", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  folderId: integer("folder_id").references(() => folders.id, { onDelete: "set null" }),
+  title: varchar("title", { length: 512 }).notNull().default(""),
+  body: text("body").notNull(),
+  // diary | idea | insight | note | task | person (free-form, validated in the API)
+  kind: varchar("kind", { length: 32 }).notNull().default("note"),
+  // muse-audio | muse-text | mcp | manual (where the capture came from)
+  source: varchar("source", { length: 64 }).notNull().default("manual"),
+  tagIds: varchar("tag_ids", { length: 1024 }).notNull().default("[]"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  deletedAt: timestamp("deleted_at"),
+});
+
+export type Capture = typeof captures.$inferSelect;
+export type InsertCapture = typeof captures.$inferInsert;

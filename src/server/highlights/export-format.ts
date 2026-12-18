@@ -17,6 +17,18 @@ export interface ExportFile {
   content: string;
 }
 
+/** A capture (dictated/typed entry) as exported in the AI Brain Pack. */
+export interface ExportCapture {
+  id: number;
+  title: string;
+  body: string;
+  folder: string;
+  kind: string;
+  source: string;
+  tags: string[];
+  createdAt: Date | string;
+}
+
 const RESERVED_WINDOWS_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
 /** A filename that is valid on Windows, macOS and Linux and unique (case-insensitively) within `used`. */
@@ -81,9 +93,21 @@ export function mdHighlight(h: ExportHighlight, opts: { heading?: string } = {})
   return md + `\n---\n\n`;
 }
 
-const AI_PACK_README = (count: number, sources: number, exported: string) => `# My Mind Palace — AI Brain Pack
+/** A capture rendered as a Markdown section for the AI Brain Pack. */
+export function mdCapture(c: ExportCapture): string {
+  let md = `## ${mdLinkText(c.title || "Untitled capture")}\n\n`;
+  md += `${mdPlain(c.body)}\n\n`;
+  md += `- **Folder:** ${c.folder}\n`;
+  md += `- **Kind:** ${c.kind}\n`;
+  md += `- **Source:** ${c.source}\n`;
+  md += `- **Saved:** ${isoDay(c.createdAt)}\n`;
+  if (c.tags.length) md += `- **Tags:** ${c.tags.map((t) => `#${t.replace(/\s+/g, "-")}`).join(" ")}\n`;
+  return md + `\n---\n\n`;
+}
 
-Exported ${exported} · ${count} highlights from ${sources} sources.
+const AI_PACK_README = (count: number, sources: number, exported: string, captureCount = 0) => `# My Mind Palace — AI Brain Pack
+
+Exported ${exported} · ${count} highlights from ${sources} sources${captureCount ? ` · ${captureCount} captures` : ""}.
 
 This folder is your personal knowledge base, ready to plug into AI tools.
 
@@ -93,7 +117,9 @@ This folder is your personal knowledge base, ready to plug into AI tools.
 |---|---|
 | \`sources/\` | One Markdown note per web page or document you highlighted. Best for Obsidian, NotebookLM and local AI tools. |
 | \`sources.md\` | Index of every source with how many highlights you saved from it. |
-| \`highlights.jsonl\` | One highlight per line (JSON). Best for scripts, embeddings and custom RAG pipelines. |
+| \`highlights.jsonl\` | One highlight per line (JSON). Best for scripts, embeddings and custom RAG pipelines. |${captureCount ? `
+| \`captures/\` | One Markdown note per capture folder (Diary, Ideas, Insights…) — entries you dictated or typed yourself. |
+| \`captures.jsonl\` | One capture per line (JSON): title, body, folder, kind, source, tags, savedAt. |` : ""}
 
 Every note has a YAML header (title, url, domain, tags, topics, dates), so tools can filter by them.
 
@@ -111,8 +137,16 @@ Every note has a YAML header (title, url, domain, tags, topics, dates), so tools
 Exported from Mind Palace — https://themindpalace.org
 `;
 
-/** The "AI brain pack": per-source Markdown notes, a JSONL file, an index and a README. */
-export function buildAiPack(items: ExportHighlight[], now = new Date()): ExportFile[] {
+/**
+ * The "AI brain pack": per-source Markdown notes, a JSONL file, an index
+ * and a README — plus, when captures are given, one Markdown note per
+ * capture folder under captures/ and a captures.jsonl.
+ */
+export function buildAiPack(
+  items: ExportHighlight[],
+  now = new Date(),
+  captureItems: ExportCapture[] = []
+): ExportFile[] {
   const bySource = new Map<string, ExportHighlight[]>();
   for (const h of items) {
     const key = h.sourceUrl || `untitled:${h.pageTitle || h.domain || "Unknown"}`;
@@ -165,11 +199,60 @@ export function buildAiPack(items: ExportHighlight[], now = new Date()): ExportF
     )
     .join("\n");
 
+  // Captures, grouped by folder (Diary, Ideas, Insights, …).
+  const captureFiles: ExportFile[] = [];
+  if (captureItems.length) {
+    const byFolder = new Map<string, ExportCapture[]>();
+    for (const c of captureItems) {
+      const key = c.folder || "Unfiled";
+      const list = byFolder.get(key);
+      if (list) list.push(c);
+      else byFolder.set(key, [c]);
+    }
+    const usedCaptureNames = new Set<string>();
+    for (const [folder, group] of byFolder) {
+      const filename = safeFilename(folder, usedCaptureNames);
+      const tags = [...new Set(group.flatMap((c) => c.tags))];
+      const dates = group.map((c) => isoDay(c.createdAt)).filter(Boolean).sort();
+      let md = `---\n`;
+      md += `title: ${yamlStr(folder)}\n`;
+      md += `type: mind-palace-captures\n`;
+      md += `folder: ${yamlStr(folder)}\n`;
+      md += `captures: ${group.length}\n`;
+      if (dates.length) md += `first_saved: ${dates[0]}\nlast_saved: ${dates[dates.length - 1]}\n`;
+      if (tags.length) md += `tags:\n${tags.map((t) => `  - ${yamlStr(t)}`).join("\n")}\n`;
+      md += `source: mind-palace\n---\n\n`;
+      md += `# ${mdLinkText(folder)}\n\n> ${group.length} captures from Mind Palace\n\n---\n\n`;
+      // Oldest first inside a folder, so a diary reads chronologically.
+      const chronological = [...group].sort(
+        (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+      );
+      for (const c of chronological) md += mdCapture(c);
+      captureFiles.push({ filename: `captures/${filename}`, content: md });
+    }
+    const capturesJsonl = captureItems
+      .map((c) =>
+        JSON.stringify({
+          id: c.id,
+          title: c.title,
+          body: c.body,
+          folder: c.folder,
+          kind: c.kind,
+          source: c.source,
+          tags: c.tags,
+          savedAt: new Date(c.createdAt).toISOString(),
+        })
+      )
+      .join("\n");
+    captureFiles.push({ filename: "captures.jsonl", content: capturesJsonl + "\n" });
+  }
+
   const exported = isoDay(now);
   return [
-    { filename: "README.md", content: AI_PACK_README(items.length, bySource.size, exported) },
+    { filename: "README.md", content: AI_PACK_README(items.length, bySource.size, exported, captureItems.length) },
     { filename: "sources.md", content: `# Sources\n\n| Source | Domain | Highlights |\n|---|---|---|\n${index.join("\n")}\n` },
     { filename: "highlights.jsonl", content: jsonl + (jsonl ? "\n" : "") },
     ...files,
+    ...captureFiles,
   ];
 }

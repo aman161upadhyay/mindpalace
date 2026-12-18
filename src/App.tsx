@@ -9,6 +9,7 @@ import Home from "./pages/Home";
 import Contact from "./pages/Contact";
 import Privacy from "./pages/Privacy";
 import FAQ from "./pages/FAQ";
+import Captures from "./pages/Captures";
 import MindPalace from "./pages/MindPalace";
 import Settings from "./pages/Settings";
 import Login from "./pages/Login";
@@ -41,6 +42,9 @@ function Router() {
       <Route path="/forgot-password" component={ForgotPassword} />
       <Route path="/mind-palace">
         <ProtectedRoute component={MindPalace} />
+      </Route>
+      <Route path="/captures">
+        <ProtectedRoute component={Captures} />
       </Route>
       <Route path="/settings">
         <ProtectedRoute component={Settings} />

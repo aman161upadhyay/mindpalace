@@ -10,6 +10,12 @@ const cases: [string, any][] = [
   ["extension", { key: "extension" }],
   ["highlights", { key: "highlights" }],
   ["highlights/42", { key: "highlights", id: "42" }],
+  ["captures", { key: "captures" }],
+  ["captures/7", { key: "captures", id: "7" }],
+  ["/api/captures?q=glacier", { key: "captures" }],
+  ["folders", { key: "folders" }],
+  ["folders/3", { key: "folders", id: "3" }],
+  ["captures/1/2", null], ["folders/nope/extra", null],
   ["tags/7", { key: "tags", id: "7" }],
   ["tokens/9", { key: "tokens", id: "9" }],
   ["tags", { key: "tags" }],
@@ -26,7 +32,7 @@ for (const [input, want] of cases) {
 console.log(bad === 0 ? `all ${cases.length} route cases pass` : `${bad} failures`);
 
 // 2) every handler module loads, and the real entry point routes requests
-const keys = ["auth/login","auth/logout","auth/me","auth/register","auth/reset-password","cron/daily-highlights","extension","highlights","tags","tokens"];
+const keys = ["auth/login","auth/logout","auth/me","auth/register","auth/reset-password","cron/daily-highlights","captures","extension","folders","highlights","tags","tokens"];
 for (const k of keys) {
   try { const m = await ((router as any).loadHandler ?? (router as any).default.loadHandler)(k); if (typeof m.default !== "function") throw new Error("no default export"); }
   catch (e) { bad++; console.log("LOAD FAIL", k, String(e).slice(0, 200)); }
@@ -49,6 +55,8 @@ const checks: [string, Record<string, string>, number][] = [
   ["auth/me without cookie", { __route: "auth/me" }, 401],
   ["tags/7 without cookie", { __route: "tags/7" }, 401],
   ["highlights without cookie", { __route: "highlights" }, 401],
+  ["captures without cookie or token", { __route: "captures" }, 401],
+  ["folders without cookie or token", { __route: "folders" }, 401],
 ];
 for (const [name, q, want] of checks) {
   const { req, res, out } = fake({ ...q });

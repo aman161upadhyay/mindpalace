@@ -1,11 +1,11 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { and, asc, desc, eq, gte, ilike, isNotNull, isNull, like, or, sql } from "drizzle-orm";
 import { db } from "../../lib/db";
-import { highlights, tags, users } from "../../schema";
+import { captures, folders, highlights, tags, users } from "../../schema";
 import { getAuthUserIdFromVercelReq } from "../../lib/auth";
 import { applyCors } from "../../lib/cors";
 import { rateLimit, getClientIp } from "../../lib/rate-limit";
-import { buildAiPack, csvRow, isoDay, mdHighlight, mdLinkText, safeFilename, yamlStr, type ExportFile, type ExportHighlight } from "./export-format";
+import { buildAiPack, csvRow, isoDay, mdHighlight, mdLinkText, safeFilename, yamlStr, type ExportCapture, type ExportFile, type ExportHighlight } from "./export-format";
 import { inferTags } from "../../lib/keyword-tags";
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
@@ -204,8 +204,30 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
 
       // ── AI brain pack (ZIP built client-side from files[]) ──
+      // Includes captures (diary/ideas/…) under captures/ when present.
+      // Best-effort: if migration 0004 has not run yet, export highlights only.
       if (format === "ai-pack") {
-        const files = buildAiPack(items);
+        let captureItems: ExportCapture[] = [];
+        try {
+          const [captureRows, folderRows] = await Promise.all([
+            db.select().from(captures).where(and(eq(captures.userId, userId), isNull(captures.deletedAt))).orderBy(desc(captures.createdAt)),
+            db.select().from(folders).where(eq(folders.userId, userId)),
+          ]);
+          const folderMap = Object.fromEntries(folderRows.map((f) => [f.id, f.name]));
+          captureItems = captureRows.map((c) => ({
+            id: c.id,
+            title: c.title,
+            body: c.body,
+            folder: (c.folderId && folderMap[c.folderId]) || "Unfiled",
+            kind: c.kind,
+            source: c.source,
+            tags: parseList<number>(c.tagIds).map((id) => tagMap[id]?.name).filter(Boolean) as string[],
+            createdAt: c.createdAt,
+          }));
+        } catch (e) {
+          console.error("[export] captures unavailable, exporting highlights only:", e);
+        }
+        const files = buildAiPack(items, new Date(), captureItems);
         return res.status(200).json({ files, totalFiles: files.length, filename: "mind-palace-ai-brain.zip" });
       }
 

@@ -3,8 +3,7 @@
 Runs the real API router and the built frontend on http://localhost:3100 against a throwaway
 in-memory Postgres (PGlite). Only the database driver is swapped; nothing talks to Neon or Vercel.
 
-Setup (once): `cd scripts/local-test && npm init -y && npm i @electric-sql/pglite puppeteer-core`
-(paths in the scripts assume this repo lives at `M:\AI\Mind Palace`; adjust if it moves).
+Setup (once): `npm i --no-save @electric-sql/pglite` in the repo root (plus `puppeteer-core` for the browser tests). Paths are relative to the repo, so it runs anywhere.
 
 1. `npm run build` in the repo root, then `node build.cjs` here (bundles `server.ts` -> `server.mjs`).
 2. Start with today's production schema: `LT_PHASE=old PORT=3100 DIST_DIR=<repo>/dist MIGRATIONS_DIR=<repo>/drizzle JWT_SECRET=x RESEND_API_KEY=re_test DATABASE_URL=unused node server.mjs`

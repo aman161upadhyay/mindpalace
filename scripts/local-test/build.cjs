@@ -1,5 +1,5 @@
 const path = require("path");
-const REPO = "M:/AI/Mind Palace";
+const REPO = path.resolve(__dirname, "..", "..");
 const { build } = require(require.resolve("esbuild", { paths: [REPO] }));
 const here = __dirname;
 build({
