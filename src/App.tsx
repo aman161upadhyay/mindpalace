@@ -46,6 +46,9 @@ function Router() {
       <Route path="/captures">
         <ProtectedRoute component={Captures} />
       </Route>
+      <Route path="/audio">
+        <ProtectedRoute component={Captures} />
+      </Route>
       <Route path="/settings">
         <ProtectedRoute component={Settings} />
       </Route>

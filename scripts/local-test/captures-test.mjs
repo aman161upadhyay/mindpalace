@@ -72,11 +72,23 @@ r = await api("POST", "/api/captures", {
 });
 ok("idea capture defaults to Ideas folder", r.status === 201 && r.data.folderName === "Ideas", JSON.stringify(r.data));
 
+r = await api("POST", "/api/captures", {
+  bearer: token,
+  body: { text: "Torres del Paine's granite towers rise about 2,500 metres above sea level.", kind: "fact", tags: ["Chile"], source: "muse-audio" },
+});
+ok("fact capture defaults to Facts folder", r.status === 201 && r.data.folderName === "Facts", JSON.stringify(r.data));
+
+r = await api("POST", "/api/captures", {
+  bearer: token,
+  body: { text: "“The mountains are calling and I must go.” — John Muir", kind: "quote", source: "muse-audio" },
+});
+ok("quote capture defaults to Good Quotes folder", r.status === 201 && r.data.folderName === "Good Quotes", JSON.stringify(r.data));
+
 // Starter folders exist with counts.
 r = await api("GET", "/api/folders", { bearer: token });
 const folderNames = (r.data || []).map((f) => f.name);
-ok("starter folders exist (Diary/Ideas/Insights/Power/People)",
-  ["Diary", "Ideas", "Insights", "Power", "People"].every((n) => folderNames.includes(n)), folderNames.join(","));
+ok("starter folders exist (Diary/Ideas/Insights/Power/People/Facts/Good Quotes)",
+  ["Diary", "Ideas", "Insights", "Power", "People", "Facts", "Good Quotes"].every((n) => folderNames.includes(n)), folderNames.join(","));
 const diaryFolder = r.data.find((f) => f.name === "Diary");
 ok("Diary folder count is 1", diaryFolder.captureCount === 1, JSON.stringify(diaryFolder));
 

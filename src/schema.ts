@@ -101,7 +101,7 @@ export const captures = pgTable("captures", {
   folderId: integer("folder_id").references(() => folders.id, { onDelete: "set null" }),
   title: varchar("title", { length: 512 }).notNull().default(""),
   body: text("body").notNull(),
-  // diary | idea | insight | note | task | person (free-form, validated in the API)
+  // diary | idea | insight | fact | quote | note | task | person | thought
   kind: varchar("kind", { length: 32 }).notNull().default("note"),
   // muse-audio | muse-text | mcp | manual (where the capture came from)
   source: varchar("source", { length: 64 }).notNull().default("manual"),

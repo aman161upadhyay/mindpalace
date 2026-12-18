@@ -1211,11 +1211,11 @@ export default function MindPalace() {
             <span className="ml-auto text-xs text-muted-foreground">{total}</span>
           </button>
           <button
-            onClick={() => navigate("/captures")}
+            onClick={() => navigate("/audio")}
             className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm hover:bg-sidebar-accent transition-colors text-sidebar-foreground"
           >
             <Mic className="w-4 h-4" />
-            Captures
+            Audio recordings
           </button>
         </nav>
 

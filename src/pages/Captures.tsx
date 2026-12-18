@@ -2,15 +2,20 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation } from "wouter";
 import {
   BookOpen,
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
   Folder as FolderIcon,
   FolderPlus,
   Highlighter,
+  List,
   Mic,
   Pencil,
   Plus,
   RotateCcw,
   Search,
   Settings,
+  Tag as TagIcon,
   Trash2,
   X,
 } from "lucide-react";
@@ -20,12 +25,26 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { parseTagIds, type Capture, type Folder, type Tag } from "@/types";
 
-// Captures: the owner's own dictated/typed entries (diary, ideas, insights…),
-// organised in folders with tags, separate from web highlights.
-// Entries arrive via Muse / the MCP server (POST /api/captures with an API
-// token) or manually from the form below. Text only — no audio is stored.
+// Audio recordings: text transcriptions of everything the owner dictated
+// (or typed) to an assistant, organised in folders — Diary (chronological,
+// with a calendar view), Ideas, Insights, Power, People, Facts, Good
+// Quotes — plus a folder view per tag. This is deliberately separate from
+// Highlights: highlights come from the Chrome extension while reading;
+// recordings come from speaking to Muse / the MCP server. The two meet
+// only in the account, tags, and the AI Brain Pack export.
+// Text only — no audio files are stored.
 
-const KINDS = ["diary", "idea", "insight", "note", "task", "person", "thought"];
+const KINDS = ["diary", "idea", "insight", "fact", "quote", "note", "task", "person", "thought"];
+
+const SOURCE_LABELS: Record<string, string> = {
+  "muse-audio": "audio transcription",
+  "muse-text": "typed to Muse",
+  mcp: "via MCP",
+  manual: "manual entry",
+  claude: "via Claude",
+  codex: "via Codex",
+  api: "via API",
+};
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -38,16 +57,44 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+/** Local calendar day key, yyyy-mm-dd. */
+function dayKey(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function dayHeading(key: string): string {
+  const today = dayKey(new Date());
+  const yesterday = dayKey(new Date(Date.now() - 86_400_000));
+  if (key === today) return "Today";
+  if (key === yesterday) return "Yesterday";
+  const [y, m, d] = key.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
+}
+
 export default function Captures() {
   const [, navigate] = useLocation();
   const [folders, setFolders] = useState<Folder[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
-  const [captures, setCaptures] = useState<Capture[]>([]);
+  const [allCaptures, setAllCaptures] = useState<Capture[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedFolder, setSelectedFolder] = useState<number | "all" | "none">("all");
   const [selectedTagId, setSelectedTagId] = useState<number | null>(null);
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [showTrash, setShowTrash] = useState(false);
+  const [view, setView] = useState<"list" | "calendar">("list");
+  // null = auto (Diary reads chronologically, everything else newest first)
+  const [sortOverride, setSortOverride] = useState<"chronological" | "newest" | null>(null);
+  const [calendarMonth, setCalendarMonth] = useState(() => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), 1);
+  });
 
   const [newFolderName, setNewFolderName] = useState("");
   const [title, setTitle] = useState("");
@@ -75,19 +122,17 @@ export default function Captures() {
   const loadCaptures = useCallback(async () => {
     setLoading(true);
     try {
-      const params = new URLSearchParams();
+      const params = new URLSearchParams({ limit: "500" });
       if (showTrash) params.set("action", "trash");
-      if (selectedFolder !== "all") params.set("folderId", String(selectedFolder));
-      if (selectedTagId) params.set("tagId", String(selectedTagId));
       if (search.trim()) params.set("q", search.trim());
       const data = await api<Capture[]>(`/api/captures?${params.toString()}`);
-      setCaptures(data);
+      setAllCaptures(data);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not load captures");
+      toast.error(e instanceof Error ? e.message : "Could not load recordings");
     } finally {
       setLoading(false);
     }
-  }, [selectedFolder, selectedTagId, search, showTrash]);
+  }, [search, showTrash]);
 
   useEffect(() => {
     loadMeta().catch((e) => toast.error(e instanceof Error ? e.message : "Could not load folders"));
@@ -100,6 +145,75 @@ export default function Captures() {
 
   const tagById = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags]);
   const totalCount = folders.reduce((sum, f) => sum + (f.captureCount ?? 0), 0);
+  const selectedFolderName =
+    typeof selectedFolder === "number" ? folders.find((f) => f.id === selectedFolder)?.name : undefined;
+  const isDiary = selectedFolderName?.toLowerCase() === "diary";
+  const sortMode = sortOverride ?? (isDiary ? "chronological" : "newest");
+
+  // Tag folders: every tag the owner has given an entry becomes a folder
+  // view containing those entries (an entry can live in its folder and in
+  // several tag folders at once, so these are views, not copies).
+  const tagCounts = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (const capture of allCaptures) {
+      for (const id of parseTagIds(capture.tagIds)) counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    return counts;
+  }, [allCaptures]);
+  const tagFolders = useMemo(
+    () =>
+      tags
+        .filter((t) => (tagCounts.get(t.id) ?? 0) > 0)
+        .sort((a, b) => (tagCounts.get(b.id) ?? 0) - (tagCounts.get(a.id) ?? 0)),
+    [tags, tagCounts]
+  );
+
+  const folderTagFiltered = useMemo(
+    () =>
+      allCaptures.filter((capture) => {
+        if (selectedFolder === "none" && capture.folderId !== null) return false;
+        if (typeof selectedFolder === "number" && capture.folderId !== selectedFolder) return false;
+        if (selectedTagId && !parseTagIds(capture.tagIds).includes(selectedTagId)) return false;
+        return true;
+      }),
+    [allCaptures, selectedFolder, selectedTagId]
+  );
+
+  const visible = useMemo(() => {
+    const filtered = selectedDate
+      ? folderTagFiltered.filter((c) => dayKey(new Date(c.createdAt)) === selectedDate)
+      : folderTagFiltered;
+    const sorted = [...filtered].sort(
+      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+    );
+    return sortMode === "chronological" ? sorted : sorted.reverse();
+  }, [folderTagFiltered, selectedDate, sortMode]);
+
+  const groupedByDay = useMemo(() => {
+    const groups: { key: string; items: Capture[] }[] = [];
+    for (const capture of visible) {
+      const key = dayKey(new Date(capture.createdAt));
+      const last = groups[groups.length - 1];
+      if (last && last.key === key) last.items.push(capture);
+      else groups.push({ key, items: [capture] });
+    }
+    return groups;
+  }, [visible]);
+
+  const calendarCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const capture of folderTagFiltered) {
+      const key = dayKey(new Date(capture.createdAt));
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [folderTagFiltered]);
+
+  function selectFolder(folder: number | "all" | "none") {
+    setSelectedFolder(folder);
+    setShowTrash(false);
+    setSortOverride(null);
+  }
 
   async function handleCreateFolder() {
     const name = newFolderName.trim();
@@ -115,7 +229,7 @@ export default function Captures() {
   }
 
   async function handleDeleteFolder(folder: Folder) {
-    if (!window.confirm(`Delete folder “${folder.name}”? Its captures become unfiled, not deleted.`)) return;
+    if (!window.confirm(`Delete folder “${folder.name}”? Its recordings become unfiled, not deleted.`)) return;
     try {
       await api(`/api/folders/${folder.id}`, { method: "DELETE" });
       if (selectedFolder === folder.id) setSelectedFolder("all");
@@ -149,7 +263,7 @@ export default function Captures() {
       await Promise.all([loadMeta(), loadCaptures()]);
       toast.success("Saved to Mind Palace");
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not save capture");
+      toast.error(e instanceof Error ? e.message : "Could not save recording");
     } finally {
       setSaving(false);
     }
@@ -176,9 +290,9 @@ export default function Captures() {
       });
       setEditingId(null);
       await Promise.all([loadMeta(), loadCaptures()]);
-      toast.success("Capture updated");
+      toast.success("Recording updated");
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not update capture");
+      toast.error(e instanceof Error ? e.message : "Could not update recording");
     }
   }
 
@@ -188,7 +302,7 @@ export default function Captures() {
       await Promise.all([loadMeta(), loadCaptures()]);
       toast.success("Moved to Trash");
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not delete capture");
+      toast.error(e instanceof Error ? e.message : "Could not delete recording");
     }
   }
 
@@ -198,24 +312,54 @@ export default function Captures() {
       await Promise.all([loadMeta(), loadCaptures()]);
       toast.success("Restored");
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not restore capture");
+      toast.error(e instanceof Error ? e.message : "Could not restore recording");
     }
   }
 
   async function handlePurge(capture: Capture) {
-    if (!window.confirm("Delete this capture forever?")) return;
+    if (!window.confirm("Delete this recording forever?")) return;
     try {
       await api(`/api/captures/${capture.id}?action=purge`, { method: "DELETE" });
       await loadCaptures();
       toast.success("Deleted forever");
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not delete capture");
+      toast.error(e instanceof Error ? e.message : "Could not delete recording");
     }
   }
 
+  const calendarCells = useMemo(() => {
+    const year = calendarMonth.getFullYear();
+    const month = calendarMonth.getMonth();
+    const firstWeekday = new Date(year, month, 1).getDay(); // Sunday = 0
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const cells: ({ key: string; day: number } | null)[] = [];
+    for (let i = 0; i < firstWeekday; i++) cells.push(null);
+    for (let day = 1; day <= daysInMonth; day++) {
+      cells.push({ key: dayKey(new Date(year, month, day)), day });
+    }
+    return cells;
+  }, [calendarMonth]);
+
+  const libraryToggle = (
+    <div className="flex rounded-full border border-border bg-secondary/50 p-1 text-sm">
+      <button
+        onClick={() => navigate("/mind-palace")}
+        className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-muted-foreground hover:text-foreground transition-colors"
+      >
+        <BookOpen className="w-3.5 h-3.5" /> Highlights
+      </button>
+      <button
+        className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-primary text-primary-foreground font-medium"
+        aria-current="page"
+      >
+        <Mic className="w-3.5 h-3.5" /> Audio recordings
+      </button>
+    </div>
+  );
+
   return (
     <div className="min-h-screen bg-background flex">
-      {/* Sidebar: folders */}
+      {/* Sidebar: folders + tag folders */}
       <aside className="hidden md:flex w-64 shrink-0 border-r border-border bg-sidebar flex-col h-screen sticky top-0">
         <div className="p-4 border-b border-border">
           <div className="flex items-center gap-2 cursor-pointer group" onClick={() => navigate("/")}>
@@ -234,12 +378,14 @@ export default function Captures() {
             <BookOpen className="w-4 h-4" /> Highlights
           </button>
           <button
-            onClick={() => { setSelectedFolder("all"); setShowTrash(false); }}
+            onClick={() => { selectFolder("all"); setSelectedTagId(null); setSelectedDate(null); }}
             className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition-colors ${
-              selectedFolder === "all" && !showTrash ? "bg-primary/10 text-primary" : "hover:bg-sidebar-accent text-sidebar-foreground"
+              selectedFolder === "all" && !selectedTagId && !showTrash
+                ? "bg-primary/10 text-primary"
+                : "hover:bg-sidebar-accent text-sidebar-foreground"
             }`}
           >
-            <Mic className="w-4 h-4" /> All Captures
+            <Mic className="w-4 h-4" /> Audio recordings
             <span className="ml-auto text-xs text-muted-foreground">{totalCount}</span>
           </button>
         </nav>
@@ -251,9 +397,11 @@ export default function Captures() {
               <div
                 key={folder.id}
                 className={`group flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm cursor-pointer transition-colors ${
-                  selectedFolder === folder.id && !showTrash ? "bg-primary/10 text-primary" : "hover:bg-sidebar-accent text-sidebar-foreground"
+                  selectedFolder === folder.id && !showTrash
+                    ? "bg-primary/10 text-primary"
+                    : "hover:bg-sidebar-accent text-sidebar-foreground"
                 }`}
-                onClick={() => { setSelectedFolder(folder.id); setShowTrash(false); }}
+                onClick={() => selectFolder(folder.id)}
               >
                 <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: folder.color }} />
                 <span className="flex-1 truncate">{folder.name}</span>
@@ -268,9 +416,11 @@ export default function Captures() {
               </div>
             ))}
             <button
-              onClick={() => { setSelectedFolder("none"); setShowTrash(false); }}
+              onClick={() => selectFolder("none")}
               className={`w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm transition-colors ${
-                selectedFolder === "none" && !showTrash ? "bg-primary/10 text-primary" : "hover:bg-sidebar-accent text-sidebar-foreground"
+                selectedFolder === "none" && !showTrash
+                  ? "bg-primary/10 text-primary"
+                  : "hover:bg-sidebar-accent text-sidebar-foreground"
               }`}
             >
               <FolderIcon className="w-3.5 h-3.5" /> Unfiled
@@ -290,25 +440,34 @@ export default function Captures() {
             </Button>
           </div>
 
-          {tags.length > 0 && (
+          {tagFolders.length > 0 && (
             <div className="mt-5">
-              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider px-3 mb-2">Tags</p>
-              <div className="flex flex-wrap gap-1.5 px-1">
-                {tags.map((tag) => (
+              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider px-3 mb-2">
+                Tag folders
+              </p>
+              <div className="space-y-0.5">
+                {tagFolders.map((tag) => (
                   <button
                     key={tag.id}
-                    onClick={() => setSelectedTagId(selectedTagId === tag.id ? null : tag.id)}
-                    className="px-2.5 py-0.5 rounded-full text-xs font-medium border transition-colors"
-                    style={{
-                      backgroundColor: tag.color + "22",
-                      color: tag.color,
-                      borderColor: selectedTagId === tag.id ? tag.color : tag.color + "44",
+                    onClick={() => {
+                      setSelectedTagId(selectedTagId === tag.id ? null : tag.id);
+                      setShowTrash(false);
                     }}
+                    className={`w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm transition-colors ${
+                      selectedTagId === tag.id
+                        ? "bg-primary/10 text-primary"
+                        : "hover:bg-sidebar-accent text-sidebar-foreground"
+                    }`}
                   >
-                    {tag.name}
+                    <TagIcon className="w-3.5 h-3.5 shrink-0" style={{ color: tag.color }} />
+                    <span className="flex-1 truncate text-left">{tag.name}</span>
+                    <span className="text-xs text-muted-foreground">{tagCounts.get(tag.id) ?? 0}</span>
                   </button>
                 ))}
               </div>
+              <p className="text-[11px] text-muted-foreground px-3 mt-2 leading-relaxed">
+                Every tag you give an entry creates a folder here with those entries inside.
+              </p>
             </div>
           )}
         </div>
@@ -334,31 +493,82 @@ export default function Captures() {
       {/* Main */}
       <main className="flex-1 min-w-0">
         <header className="sticky top-0 z-10 bg-background/80 backdrop-blur-xl border-b border-border px-6 py-4">
-          <div className="flex items-center gap-3 max-w-3xl mx-auto">
-            <Mic className="w-5 h-5 text-primary shrink-0" />
-            <div className="flex-1 min-w-0">
-              <h1 className="font-semibold tracking-tight">{showTrash ? "Captures Trash" : "Captures"}</h1>
-              <p className="text-xs text-muted-foreground truncate">
-                Diary, ideas and insights you dictate or type — separate from your web highlights.
+          <div className="flex flex-wrap items-center gap-3 max-w-3xl mx-auto">
+            <div className="flex-1 min-w-48">
+              <h1 className="font-semibold tracking-tight flex items-center gap-2">
+                <Mic className="w-5 h-5 text-primary" />
+                {showTrash ? "Audio recordings Trash" : "Audio recordings"}
+              </h1>
+              <p className="text-xs text-muted-foreground">
+                Text transcriptions of everything you sent Muse — separate from your extension highlights.
               </p>
             </div>
-            <Button variant="outline" size="sm" className="md:hidden" onClick={() => navigate("/mind-palace")}>
-              Highlights
-            </Button>
+            {libraryToggle}
           </div>
+
           <div className="relative max-w-3xl mx-auto mt-3">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
             <Input
-              placeholder="Search your captures…"
+              placeholder="Search your transcriptions…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="pl-9 bg-secondary/50 border-border focus:border-primary/50"
             />
           </div>
+
+          {/* View + sort controls */}
+          <div className="max-w-3xl mx-auto mt-3 flex flex-wrap items-center gap-2 text-xs">
+            <div className="flex rounded-full border border-border bg-secondary/50 p-0.5">
+              <button
+                onClick={() => setView("list")}
+                className={`flex items-center gap-1 px-2.5 py-1 rounded-full ${view === "list" ? "bg-primary text-primary-foreground font-medium" : "text-muted-foreground"}`}
+              >
+                <List className="w-3 h-3" /> List
+              </button>
+              <button
+                onClick={() => setView("calendar")}
+                className={`flex items-center gap-1 px-2.5 py-1 rounded-full ${view === "calendar" ? "bg-primary text-primary-foreground font-medium" : "text-muted-foreground"}`}
+              >
+                <CalendarDays className="w-3 h-3" /> Calendar
+              </button>
+            </div>
+            <label className="flex items-center gap-1.5 text-muted-foreground">
+              Order
+              <select
+                value={sortMode}
+                onChange={(e) => setSortOverride(e.target.value as "chronological" | "newest")}
+                className="h-7 rounded-lg border border-border bg-secondary/50 px-2 text-xs text-foreground"
+              >
+                <option value="chronological">Chronological (oldest first)</option>
+                <option value="newest">Newest first</option>
+              </select>
+            </label>
+            {selectedDate && (
+              <button
+                onClick={() => setSelectedDate(null)}
+                className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-primary/10 text-primary border border-primary/30"
+              >
+                {dayHeading(selectedDate)} <X className="w-3 h-3" />
+              </button>
+            )}
+            {selectedTagId && tagById.get(selectedTagId) && (
+              <button
+                onClick={() => setSelectedTagId(null)}
+                className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-primary/10 text-primary border border-primary/30"
+              >
+                Tag folder: {tagById.get(selectedTagId)!.name} <X className="w-3 h-3" />
+              </button>
+            )}
+            <span className="text-muted-foreground ml-auto">
+              {visible.length} {visible.length === 1 ? "entry" : "entries"}
+              {selectedFolderName ? ` in ${selectedFolderName}` : ""}
+            </span>
+          </div>
+
           {/* Mobile folder picker */}
           <div className="md:hidden max-w-3xl mx-auto mt-3 flex gap-1.5 overflow-x-auto pb-1">
             <button
-              onClick={() => { setSelectedFolder("all"); setShowTrash(false); }}
+              onClick={() => { selectFolder("all"); setSelectedTagId(null); }}
               className={`px-3 py-1 rounded-full text-xs border shrink-0 ${selectedFolder === "all" && !showTrash ? "bg-primary/10 text-primary border-primary/40" : "border-border"}`}
             >
               All
@@ -366,10 +576,19 @@ export default function Captures() {
             {folders.map((folder) => (
               <button
                 key={folder.id}
-                onClick={() => { setSelectedFolder(folder.id); setShowTrash(false); }}
+                onClick={() => selectFolder(folder.id)}
                 className={`px-3 py-1 rounded-full text-xs border shrink-0 ${selectedFolder === folder.id && !showTrash ? "bg-primary/10 text-primary border-primary/40" : "border-border"}`}
               >
                 {folder.name}
+              </button>
+            ))}
+            {tagFolders.map((tag) => (
+              <button
+                key={`tag-${tag.id}`}
+                onClick={() => { setSelectedTagId(selectedTagId === tag.id ? null : tag.id); setShowTrash(false); }}
+                className={`px-3 py-1 rounded-full text-xs border shrink-0 ${selectedTagId === tag.id ? "bg-primary/10 text-primary border-primary/40" : "border-border"}`}
+              >
+                #{tag.name}
               </button>
             ))}
             <button
@@ -383,9 +602,82 @@ export default function Captures() {
 
         <div className="px-6 py-6">
           <div className="max-w-3xl mx-auto flex flex-col gap-4">
+            {view === "calendar" && !showTrash && (
+              <section className="p-5 rounded-3xl border border-border bg-card">
+                <div className="flex items-center gap-2 mb-4">
+                  <button
+                    className="p-1.5 rounded-lg hover:bg-accent text-muted-foreground"
+                    aria-label="Previous month"
+                    onClick={() => setCalendarMonth(new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() - 1, 1))}
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <h2 className="font-medium flex-1 text-center">
+                    {calendarMonth.toLocaleDateString(undefined, { month: "long", year: "numeric" })}
+                  </h2>
+                  <button
+                    className="text-xs text-muted-foreground hover:text-foreground px-2"
+                    onClick={() => {
+                      const now = new Date();
+                      setCalendarMonth(new Date(now.getFullYear(), now.getMonth(), 1));
+                      setSelectedDate(dayKey(now));
+                    }}
+                  >
+                    Today
+                  </button>
+                  <button
+                    className="p-1.5 rounded-lg hover:bg-accent text-muted-foreground"
+                    aria-label="Next month"
+                    onClick={() => setCalendarMonth(new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1, 1))}
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-7 gap-1 text-center text-[11px] text-muted-foreground uppercase tracking-wider mb-1">
+                  {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => (
+                    <div key={d} className="py-1">{d}</div>
+                  ))}
+                </div>
+                <div className="grid grid-cols-7 gap-1">
+                  {calendarCells.map((cell, i) => {
+                    if (!cell) return <div key={`empty-${i}`} />;
+                    const count = calendarCounts.get(cell.key) ?? 0;
+                    const isToday = cell.key === dayKey(new Date());
+                    const isSelected = cell.key === selectedDate;
+                    return (
+                      <button
+                        key={cell.key}
+                        onClick={() => setSelectedDate(isSelected ? null : cell.key)}
+                        className={`relative aspect-square rounded-xl text-sm flex flex-col items-center justify-center transition-colors ${
+                          isSelected
+                            ? "bg-primary text-primary-foreground font-medium"
+                            : count > 0
+                              ? "bg-primary/10 text-primary hover:bg-primary/20"
+                              : "text-muted-foreground hover:bg-accent"
+                        } ${isToday && !isSelected ? "ring-1 ring-primary/50" : ""}`}
+                        aria-label={`${dayHeading(cell.key)}: ${count} entries`}
+                      >
+                        {cell.day}
+                        {count > 0 && (
+                          <span className={`text-[10px] leading-none ${isSelected ? "" : "text-primary/80"}`}>
+                            {count} {count === 1 ? "entry" : "entries"}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-xs text-muted-foreground mt-3">
+                  {selectedDate
+                    ? `Showing ${dayHeading(selectedDate)} — tap the day again to see everything.`
+                    : "Tap a day to see that day's transcriptions."}
+                </p>
+              </section>
+            )}
+
             {!showTrash && (
               <section className="p-5 rounded-3xl border border-border bg-card">
-                <p className="text-sm font-medium mb-1">Add a capture</p>
+                <p className="text-sm font-medium mb-1">Add a transcription</p>
                 <p className="text-xs text-muted-foreground mb-4">
                   Or dictate to Muse and say: <em>“Add this to Mind Palace, Diary, tag Chile.”</em>{" "}
                   Assistants save through the API with a token from Settings. Text only — no audio is stored.
@@ -426,109 +718,128 @@ export default function Captures() {
                     ))}
                   </select>
                   <Input
-                    placeholder="Tags, comma separated"
+                    placeholder="Tags, comma separated (each becomes a tag folder)"
                     value={formTags}
                     onChange={(e) => setFormTags(e.target.value)}
                     className="h-9 flex-1 min-w-40 bg-secondary/50"
                   />
                   <Button onClick={handleCreateCapture} disabled={saving}>
-                    <Plus className="w-4 h-4 mr-1.5" /> {saving ? "Saving…" : "Save capture"}
+                    <Plus className="w-4 h-4 mr-1.5" /> {saving ? "Saving…" : "Save transcription"}
                   </Button>
                 </div>
               </section>
             )}
 
             {loading ? (
-              <p className="text-sm text-muted-foreground py-8 text-center">Loading captures…</p>
-            ) : captures.length === 0 ? (
+              <p className="text-sm text-muted-foreground py-8 text-center">Loading recordings…</p>
+            ) : visible.length === 0 ? (
               <p className="text-sm text-muted-foreground py-8 text-center">
-                {showTrash ? "Trash is empty." : "No captures here yet. Dictate one to Muse, or add it above."}
+                {showTrash
+                  ? "Trash is empty."
+                  : selectedDate
+                    ? `No transcriptions on ${dayHeading(selectedDate)}.`
+                    : "No recordings here yet. Dictate one to Muse, or add it above."}
               </p>
             ) : (
-              captures.map((capture) => (
-                <article key={capture.id} className="p-5 rounded-3xl border border-border bg-card">
-                  {editingId === capture.id ? (
-                    <div className="flex flex-col gap-2">
-                      <Input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} className="bg-secondary/50" />
-                      <Textarea value={editBody} onChange={(e) => setEditBody(e.target.value)} rows={5} className="bg-secondary/50" />
-                      <div className="flex flex-wrap gap-2">
-                        <select
-                          value={editFolderId}
-                          onChange={(e) => setEditFolderId(e.target.value)}
-                          className="h-9 rounded-lg border border-border bg-secondary/50 px-2 text-sm"
-                          aria-label="Folder"
-                        >
-                          <option value="">Unfiled</option>
-                          {folders.map((f) => (
-                            <option key={f.id} value={f.id}>{f.name}</option>
-                          ))}
-                        </select>
-                        <Input
-                          placeholder="Tags, comma separated"
-                          value={editTags}
-                          onChange={(e) => setEditTags(e.target.value)}
-                          className="h-9 flex-1 min-w-40 bg-secondary/50"
-                        />
-                        <Button size="sm" onClick={() => handleSaveEdit(capture.id)}>Save</Button>
-                        <Button size="sm" variant="outline" onClick={() => setEditingId(null)}>Cancel</Button>
-                      </div>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="flex items-start gap-3">
-                        <h2 className="font-medium flex-1 min-w-0">{capture.title || "Untitled capture"}</h2>
-                        {!showTrash && (
-                          <>
-                            <button
-                              className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-accent"
-                              onClick={() => startEdit(capture)}
-                              aria-label="Edit capture"
+              groupedByDay.map((group) => (
+                <section key={group.key} className="flex flex-col gap-4">
+                  <h2 className="text-xs font-medium text-muted-foreground uppercase tracking-wider mt-2">
+                    {dayHeading(group.key)}
+                  </h2>
+                  {group.items.map((capture) => (
+                    <article key={capture.id} className="p-5 rounded-3xl border border-border bg-card">
+                      {editingId === capture.id ? (
+                        <div className="flex flex-col gap-2">
+                          <Input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} className="bg-secondary/50" />
+                          <Textarea value={editBody} onChange={(e) => setEditBody(e.target.value)} rows={5} className="bg-secondary/50" />
+                          <div className="flex flex-wrap gap-2">
+                            <select
+                              value={editFolderId}
+                              onChange={(e) => setEditFolderId(e.target.value)}
+                              className="h-9 rounded-lg border border-border bg-secondary/50 px-2 text-sm"
+                              aria-label="Folder"
                             >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10"
-                              onClick={() => handleDelete(capture)}
-                              aria-label="Move capture to Trash"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </>
-                        )}
-                      </div>
-                      <p className="text-[15px] leading-relaxed whitespace-pre-wrap mt-2 text-foreground/90">{capture.body}</p>
-                      <div className="flex flex-wrap items-center gap-1.5 mt-4">
-                        {parseTagIds(capture.tagIds).map((id) => {
-                          const tag = tagById.get(id);
-                          if (!tag) return null;
-                          return (
-                            <span
-                              key={id}
-                              className="px-2.5 py-0.5 rounded-full text-xs font-medium border"
-                              style={{ backgroundColor: tag.color + "22", color: tag.color, borderColor: tag.color + "44" }}
-                            >
-                              {tag.name}
-                            </span>
-                          );
-                        })}
-                      </div>
-                      <p className="text-xs text-muted-foreground/70 font-mono uppercase tracking-wider mt-3">
-                        {capture.folderName || "Unfiled"} · {capture.kind} · {capture.source} ·{" "}
-                        {new Date(capture.createdAt).toLocaleDateString()}
-                      </p>
-                      {showTrash && (
-                        <div className="flex gap-2 mt-4">
-                          <Button size="sm" variant="outline" onClick={() => handleRestore(capture)}>
-                            <RotateCcw className="w-3.5 h-3.5 mr-1.5" /> Restore
-                          </Button>
-                          <Button size="sm" variant="destructive" onClick={() => handlePurge(capture)}>
-                            Delete forever
-                          </Button>
+                              <option value="">Unfiled</option>
+                              {folders.map((f) => (
+                                <option key={f.id} value={f.id}>{f.name}</option>
+                              ))}
+                            </select>
+                            <Input
+                              placeholder="Tags, comma separated"
+                              value={editTags}
+                              onChange={(e) => setEditTags(e.target.value)}
+                              className="h-9 flex-1 min-w-40 bg-secondary/50"
+                            />
+                            <Button size="sm" onClick={() => handleSaveEdit(capture.id)}>Save</Button>
+                            <Button size="sm" variant="outline" onClick={() => setEditingId(null)}>Cancel</Button>
+                          </div>
                         </div>
+                      ) : (
+                        <>
+                          <div className="flex items-start gap-3">
+                            <h3 className="font-medium flex-1 min-w-0">{capture.title || "Untitled transcription"}</h3>
+                            {!showTrash && (
+                              <>
+                                <button
+                                  className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-accent"
+                                  onClick={() => startEdit(capture)}
+                                  aria-label="Edit transcription"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                                  onClick={() => handleDelete(capture)}
+                                  aria-label="Move transcription to Trash"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                          <p className="text-[15px] leading-relaxed whitespace-pre-wrap mt-2 text-foreground/90">{capture.body}</p>
+                          <div className="flex flex-wrap items-center gap-1.5 mt-4">
+                            {parseTagIds(capture.tagIds).map((id) => {
+                              const tag = tagById.get(id);
+                              if (!tag) return null;
+                              return (
+                                <button
+                                  key={id}
+                                  onClick={() => setSelectedTagId(selectedTagId === id ? null : id)}
+                                  className="px-2.5 py-0.5 rounded-full text-xs font-medium border"
+                                  style={{ backgroundColor: tag.color + "22", color: tag.color, borderColor: tag.color + "44" }}
+                                  title={`Open tag folder: ${tag.name}`}
+                                >
+                                  {tag.name}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <p className="text-xs text-muted-foreground/70 font-mono uppercase tracking-wider mt-3">
+                            {capture.folderName || "Unfiled"} · {capture.kind} ·{" "}
+                            {SOURCE_LABELS[capture.source] || capture.source} ·{" "}
+                            {new Date(capture.createdAt).toLocaleString(undefined, {
+                              day: "numeric",
+                              month: "short",
+                              hour: "numeric",
+                              minute: "2-digit",
+                            })}
+                          </p>
+                          {showTrash && (
+                            <div className="flex gap-2 mt-4">
+                              <Button size="sm" variant="outline" onClick={() => handleRestore(capture)}>
+                                <RotateCcw className="w-3.5 h-3.5 mr-1.5" /> Restore
+                              </Button>
+                              <Button size="sm" variant="destructive" onClick={() => handlePurge(capture)}>
+                                Delete forever
+                              </Button>
+                            </div>
+                          )}
+                        </>
                       )}
-                    </>
-                  )}
-                </article>
+                    </article>
+                  ))}
+                </section>
               ))
             )}
           </div>

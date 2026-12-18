@@ -32,11 +32,11 @@ const TOOLS = [
         title: { type: "string", description: "Optional short title. Derived from the first line if omitted." },
         folder: {
           type: "string",
-          description: "Folder name, e.g. Diary, Ideas, Insights, Power, People. Created if it does not exist. Defaults from kind, else Inbox.",
+          description: "Folder name, e.g. Diary, Ideas, Insights, Power, People, Facts, Good Quotes. Created if it does not exist. Defaults from kind, else Inbox.",
         },
         kind: {
           type: "string",
-          enum: ["diary", "idea", "insight", "note", "task", "person", "thought"],
+          enum: ["diary", "idea", "insight", "fact", "quote", "note", "task", "person", "thought"],
           description: "What sort of entry this is.",
         },
         tags: {
@@ -107,7 +107,7 @@ async function callTool(name, args = {}) {
     });
     return (
       `Saved to Mind Palace Captures: “${capture.title}” in folder ${capture.folderName || "Unfiled"}` +
-      ` (id ${capture.id}, ${capture.kind}, ${capture.source}). View it at ${BASE_URL}/captures`
+      ` (id ${capture.id}, ${capture.kind}, ${capture.source}). View it at ${BASE_URL}/audio`
     );
   }
 

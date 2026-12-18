@@ -14,7 +14,7 @@ the text; this server saves it via `POST /api/captures`.
 
 | Tool | What it does |
 |---|---|
-| `add_to_mind_palace` | Save an entry: `text` (required), `title?`, `folder?`, `kind?` (diary/idea/insight/note/task/person/thought), `tags?`, `source?`. Folders and tags are created if missing. |
+| `add_to_mind_palace` | Save an entry: `text` (required), `title?`, `folder?`, `kind?` (diary/idea/insight/fact/quote/note/task/person/thought), `tags?`, `source?`. Folders and tags are created if missing. |
 | `list_mind_palace_folders` | List capture folders with counts. |
 | `search_mind_palace_captures` | Search captures by text, optionally within a folder. |
 

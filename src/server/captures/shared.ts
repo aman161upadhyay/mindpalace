@@ -10,7 +10,7 @@ import { apiTokens, folders, tags } from "../../schema";
 // as `Authorization: Bearer hc_…` (or `apiToken` in a POST body, like the
 // Chrome extension save endpoint).
 
-export const CAPTURE_KINDS = ["diary", "idea", "insight", "note", "task", "person", "thought"] as const;
+export const CAPTURE_KINDS = ["diary", "idea", "insight", "fact", "quote", "note", "task", "person", "thought"] as const;
 export const CAPTURE_SOURCES = ["muse-audio", "muse-text", "mcp", "manual", "claude", "codex", "api"] as const;
 
 export const DEFAULT_FOLDERS: { name: string; color: string }[] = [
@@ -19,6 +19,8 @@ export const DEFAULT_FOLDERS: { name: string; color: string }[] = [
   { name: "Insights", color: "#10b981" },
   { name: "Power", color: "#ef4444" },
   { name: "People", color: "#ec4899" },
+  { name: "Facts", color: "#06b6d4" },
+  { name: "Good Quotes", color: "#8b5cf6" },
 ];
 
 const KIND_TO_FOLDER: Record<string, string> = {
@@ -26,6 +28,8 @@ const KIND_TO_FOLDER: Record<string, string> = {
   idea: "Ideas",
   insight: "Insights",
   person: "People",
+  fact: "Facts",
+  quote: "Good Quotes",
 };
 
 export async function getCaptureUserId(req: VercelRequest): Promise<number | null> {
