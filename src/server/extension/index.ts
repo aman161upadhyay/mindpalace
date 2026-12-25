@@ -23,6 +23,8 @@ async function handleRecent(req: VercelRequest, res: VercelResponse) {
 
     const tokenRows = await db.select().from(apiTokens).where(eq(apiTokens.token, apiToken)).limit(1);
     if (tokenRows.length === 0) return res.status(401).json({ error: "Invalid API token" });
+    if (tokenRows[0].scope !== "extension")
+      return res.status(403).json({ error: "This token is not a Chrome extension token" });
 
     const userId = tokenRows[0].userId;
     const recent = await db
@@ -52,6 +54,8 @@ async function handleSave(req: VercelRequest, res: VercelResponse) {
 
     const tokenRows = await db.select().from(apiTokens).where(eq(apiTokens.token, apiToken)).limit(1);
     if (tokenRows.length === 0) return res.status(401).json({ error: "Invalid API token" });
+    if (tokenRows[0].scope !== "extension")
+      return res.status(403).json({ error: "This token is not a Chrome extension token" });
 
     const userId = tokenRows[0].userId;
     if (!rateLimit(`ext-save:${apiToken}`, { windowMs: 60_000, max: 30 }).allowed)

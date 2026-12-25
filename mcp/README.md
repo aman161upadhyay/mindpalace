@@ -20,15 +20,18 @@ the text; this server saves it via `POST /api/captures`.
 
 ## Setup
 
-1. In Mind Palace, go to **Settings → API tokens** and create a token
-   (label it e.g. `MCP captures`). It looks like `hc_…`.
+1. In Mind Palace, go to **Settings → API tokens** and create an
+   **Audio recordings** token: *add only* (`captures:write`) if the
+   assistant should only save entries, or *full access* (`captures:full`)
+   if it should also search/read them. Chrome extension tokens cannot
+   access recordings at all. The token looks like `hc_…`.
 2. Give it to the server through the environment — **never commit it**:
 
    ```bash
    MIND_PALACE_API_TOKEN=hc_… node mcp/mind-palace-captures.mjs
    ```
 
-   Optional: `MIND_PALACE_BASE_URL` (default `https://themindpalace.org`).
+   Optional: `MIND_PALACE_BASE_URL` (default `https://themindpalace.org`; must be https except localhost, since the token travels in the Authorization header).
 
 No dependencies: any Node 18+ runs it (uses global `fetch`).
 

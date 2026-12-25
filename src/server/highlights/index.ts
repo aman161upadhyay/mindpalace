@@ -8,6 +8,12 @@ import { rateLimit, getClientIp } from "../../lib/rate-limit";
 import { buildAiPack, csvRow, isoDay, mdHighlight, mdLinkText, safeFilename, yamlStr, type ExportCapture, type ExportFile, type ExportHighlight } from "./export-format";
 import { inferTags } from "../../lib/keyword-tags";
 
+/** Postgres 42P01: relation does not exist (migration not run yet). */
+function isMissingTableError(e: unknown): boolean {
+  const err = e as { code?: string; message?: string; cause?: { code?: string } };
+  return err?.code === "42P01" || err?.cause?.code === "42P01" || /relation .* does not exist/.test(err?.message ?? "");
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (applyCors(req, res)) return;
 
@@ -182,10 +188,38 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         createdAt: h.createdAt,
       }));
 
-      // ── JSON ──
+      // ── JSON (full backup: highlights + captures) ──
       if (format === "json") {
         const data = items.map(({ topics, ...h }) => ({ ...h, metadataTags: topics }));
-        return res.status(200).json({ content: JSON.stringify(data, null, 2), filename: "highlights.json" });
+        let captureData: unknown[] = [];
+        let warning: string | undefined;
+        try {
+          const [captureRows, folderRows] = await Promise.all([
+            db.select().from(captures).where(and(eq(captures.userId, userId), isNull(captures.deletedAt))).orderBy(asc(captures.createdAt), asc(captures.id)),
+            db.select().from(folders).where(eq(folders.userId, userId)),
+          ]);
+          const folderMap = Object.fromEntries(folderRows.map((f) => [f.id, f.name]));
+          captureData = captureRows.map((c) => ({
+            id: c.id,
+            title: c.title,
+            body: c.body,
+            folder: (c.folderId && folderMap[c.folderId]) || "Unfiled",
+            kind: c.kind,
+            source: c.source,
+            tags: parseList<number>(c.tagIds).map((id) => tagMap[id]?.name).filter(Boolean),
+            createdAt: c.createdAt,
+          }));
+        } catch (e) {
+          if (!isMissingTableError(e)) {
+            console.error("[export] captures unavailable for JSON export:", e);
+            warning = "Audio recordings could not be included in this export.";
+          }
+        }
+        return res.status(200).json({
+          content: JSON.stringify({ highlights: data, captures: captureData }, null, 2),
+          filename: "mind-palace.json",
+          ...(warning ? { warning } : {}),
+        });
       }
 
       // ── Markdown (single file, grouped by domain) ──
@@ -207,28 +241,56 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       // Includes captures (diary/ideas/…) under captures/ when present.
       // Best-effort: if migration 0004 has not run yet, export highlights only.
       if (format === "ai-pack") {
+        // Captures ride along only when asked; the Diary folder needs its
+        // own explicit opt-in so a class-project export never silently
+        // ships personal entries to a third-party AI tool.
+        const includeCaptures = req.query.includeCaptures !== "0";
+        const includeDiary = req.query.includeDiary === "1";
         let captureItems: ExportCapture[] = [];
-        try {
-          const [captureRows, folderRows] = await Promise.all([
-            db.select().from(captures).where(and(eq(captures.userId, userId), isNull(captures.deletedAt))).orderBy(desc(captures.createdAt)),
-            db.select().from(folders).where(eq(folders.userId, userId)),
-          ]);
-          const folderMap = Object.fromEntries(folderRows.map((f) => [f.id, f.name]));
-          captureItems = captureRows.map((c) => ({
-            id: c.id,
-            title: c.title,
-            body: c.body,
-            folder: (c.folderId && folderMap[c.folderId]) || "Unfiled",
-            kind: c.kind,
-            source: c.source,
-            tags: parseList<number>(c.tagIds).map((id) => tagMap[id]?.name).filter(Boolean) as string[],
-            createdAt: c.createdAt,
-          }));
-        } catch (e) {
-          console.error("[export] captures unavailable, exporting highlights only:", e);
+        let warning: string | undefined;
+        if (includeCaptures) {
+          try {
+            const [captureRows, folderRows] = await Promise.all([
+              db.select().from(captures).where(and(eq(captures.userId, userId), isNull(captures.deletedAt))).orderBy(asc(captures.createdAt), asc(captures.id)),
+              db.select().from(folders).where(eq(folders.userId, userId)),
+            ]);
+            const folderMap = Object.fromEntries(folderRows.map((f) => [f.id, f.name]));
+            captureItems = captureRows
+              .map((c) => ({
+                id: c.id,
+                title: c.title,
+                body: c.body,
+                folder: (c.folderId && folderMap[c.folderId]) || "Unfiled",
+                kind: c.kind,
+                source: c.source,
+                tags: parseList<number>(c.tagIds).map((id) => tagMap[id]?.name).filter(Boolean) as string[],
+                createdAt: c.createdAt,
+              }))
+              .filter((c) => includeDiary || c.folder.toLowerCase() !== "diary");
+          } catch (e) {
+            if (isMissingTableError(e)) {
+              // Migration 0004 not run yet: highlights-only, as before.
+            } else {
+              console.error("[export] captures unavailable, exporting highlights only:", e);
+              warning = "Audio recordings could not be included in this export.";
+            }
+            captureItems = [];
+          }
         }
-        const files = buildAiPack(items, new Date(), captureItems);
-        return res.status(200).json({ files, totalFiles: files.length, filename: "mind-palace-ai-brain.zip" });
+        let files;
+        try {
+          files = buildAiPack(items, new Date(), captureItems);
+        } catch (e) {
+          console.error("[export] AI pack with captures failed, retrying highlights only:", e);
+          warning = "Audio recordings could not be included in this export.";
+          files = buildAiPack(items, new Date(), []);
+        }
+        return res.status(200).json({
+          files,
+          totalFiles: files.length,
+          filename: "mind-palace-ai-brain.zip",
+          ...(warning ? { warning } : {}),
+        });
       }
 
       // ── Obsidian (multiple MD files with YAML frontmatter, grouped by topic/tag/domain/source) ──

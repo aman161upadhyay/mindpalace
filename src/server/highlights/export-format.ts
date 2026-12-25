@@ -33,7 +33,7 @@ const RESERVED_WINDOWS_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
 /** A filename that is valid on Windows, macOS and Linux and unique (case-insensitively) within `used`. */
 export function safeFilename(name: string, used: Set<string>, ext = ".md", maxLength = 80): string {
-  let base = String(name ?? "")
+  let base = String(name ?? "").normalize("NFC")
     // eslint-disable-next-line no-control-regex -- control characters are exactly what must be removed
     .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]/g, "-")
     .replace(/\s+/g, " ")
@@ -97,7 +97,7 @@ export function mdHighlight(h: ExportHighlight, opts: { heading?: string } = {})
 export function mdCapture(c: ExportCapture): string {
   let md = `## ${mdLinkText(c.title || "Untitled capture")}\n\n`;
   md += `${mdPlain(c.body)}\n\n`;
-  md += `- **Folder:** ${c.folder}\n`;
+  md += `- **Folder:** ${mdLinkText(c.folder)}\n`;
   md += `- **Kind:** ${c.kind}\n`;
   md += `- **Source:** ${c.source}\n`;
   md += `- **Saved:** ${isoDay(c.createdAt)}\n`;
@@ -225,12 +225,13 @@ export function buildAiPack(
       md += `# ${mdLinkText(folder)}\n\n> ${group.length} captures from Mind Palace\n\n---\n\n`;
       // Oldest first inside a folder, so a diary reads chronologically.
       const chronological = [...group].sort(
-        (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+        (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime() || a.id - b.id
       );
       for (const c of chronological) md += mdCapture(c);
       captureFiles.push({ filename: `captures/${filename}`, content: md });
     }
-    const capturesJsonl = captureItems
+    const capturesJsonl = [...captureItems]
+      .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime() || a.id - b.id)
       .map((c) =>
         JSON.stringify({
           id: c.id,

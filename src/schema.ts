@@ -35,6 +35,9 @@ export const apiTokens = pgTable("api_tokens", {
   userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   token: varchar("token", { length: 128 }).notNull().unique(),
   label: varchar("label", { length: 128 }),
+  // extension | captures:write | captures:full — a token only ever grants
+  // its own surface; extension tokens cannot read the diary (migration 0004).
+  scope: varchar("scope", { length: 32 }).notNull().default("extension"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
@@ -105,7 +108,7 @@ export const captures = pgTable("captures", {
   kind: varchar("kind", { length: 32 }).notNull().default("note"),
   // muse-audio | muse-text | mcp | manual (where the capture came from)
   source: varchar("source", { length: 64 }).notNull().default("manual"),
-  tagIds: varchar("tag_ids", { length: 1024 }).notNull().default("[]"),
+  tagIds: text("tag_ids").notNull().default("[]"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
   deletedAt: timestamp("deleted_at"),

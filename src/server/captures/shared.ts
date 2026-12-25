@@ -1,17 +1,24 @@
 import type { VercelRequest } from "@vercel/node";
-import { and, asc, eq, ilike } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { db } from "../../lib/db";
 import { getAuthUserIdFromVercelReq } from "../../lib/auth";
-import { apiTokens, folders, tags } from "../../schema";
+import { apiTokens, captures, folders, tags } from "../../schema";
 
 // Shared helpers for the Captures module (folders + captures).
 // Auth mirrors the rest of the app: the web UI uses the session cookie,
 // assistants / MCP clients use a per-user API token (Settings → API tokens)
-// as `Authorization: Bearer hc_…` (or `apiToken` in a POST body, like the
-// Chrome extension save endpoint).
+// as `Authorization: Bearer hc_…`.
+//
+// Token scopes (migration 0004): a token only grants its own surface.
+//   extension      — Chrome extension save/recent only; NO diary access
+//   captures:write — POST /api/captures + GET /api/folders (add-only)
+//   captures:full  — full captures/folders access (read, edit, delete)
+// The session cookie is always full access.
 
 export const CAPTURE_KINDS = ["diary", "idea", "insight", "fact", "quote", "note", "task", "person", "thought"] as const;
 export const CAPTURE_SOURCES = ["muse-audio", "muse-text", "mcp", "manual", "claude", "codex", "api"] as const;
+export const TOKEN_SCOPES = ["extension", "captures:write", "captures:full"] as const;
+export const MAX_TAGS_PER_CAPTURE = 50;
 
 export const DEFAULT_FOLDERS: { name: string; color: string }[] = [
   { name: "Diary", color: "#f59e0b" },
@@ -32,24 +39,73 @@ const KIND_TO_FOLDER: Record<string, string> = {
   quote: "Good Quotes",
 };
 
-export async function getCaptureUserId(req: VercelRequest): Promise<number | null> {
-  const cookieUserId = await getAuthUserIdFromVercelReq(req);
-  if (cookieUserId) return cookieUserId;
+export interface CaptureAuth {
+  userId: number;
+  /** "cookie" = web UI session (full access); otherwise the token scope. */
+  scope: "cookie" | (typeof TOKEN_SCOPES)[number];
+}
 
+/**
+ * Resolve the caller. An Authorization header, when present, wins over the
+ * session cookie so an MCP token can never silently act as a different
+ * signed-in account. `apiToken` in the body is accepted only where the
+ * caller explicitly allows it (capture creation, extension-style).
+ * Returns { auth } or { status, error }.
+ */
+export async function getCaptureAuth(
+  req: VercelRequest,
+  opts: { allowBodyToken?: boolean } = {}
+): Promise<{ auth: CaptureAuth } | { status: number; error: string }> {
   const authHeader = req.headers.authorization || "";
   const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
   const bodyToken =
-    req.body && typeof req.body === "object" && typeof (req.body as { apiToken?: unknown }).apiToken === "string"
+    opts.allowBodyToken &&
+    req.body &&
+    typeof req.body === "object" &&
+    typeof (req.body as { apiToken?: unknown }).apiToken === "string"
       ? ((req.body as { apiToken: string }).apiToken)
       : "";
   const token = bearer || bodyToken;
-  if (!token) return null;
 
-  const rows = await db.select().from(apiTokens).where(eq(apiTokens.token, token)).limit(1);
-  return rows.length ? rows[0].userId : null;
+  if (token) {
+    const rows = await db.select().from(apiTokens).where(eq(apiTokens.token, token)).limit(1);
+    if (!rows.length) return { status: 401, error: "Invalid API token" };
+    const scope = (TOKEN_SCOPES as readonly string[]).includes(rows[0].scope)
+      ? (rows[0].scope as CaptureAuth["scope"])
+      : "extension";
+    return { auth: { userId: rows[0].userId, scope } };
+  }
+
+  const cookieUserId = await getAuthUserIdFromVercelReq(req);
+  if (cookieUserId) return { auth: { userId: cookieUserId, scope: "cookie" } };
+  return { status: 401, error: "Not authenticated" };
 }
 
-/** Create the starter folders the first time a user opens Captures. */
+/** May this caller perform a captures/folders operation? */
+export function captureScopeAllows(
+  scope: CaptureAuth["scope"],
+  op: "read" | "create" | "modify" | "folders-read"
+): boolean {
+  if (scope === "cookie" || scope === "captures:full") return true;
+  if (scope === "captures:write") return op === "create" || op === "folders-read";
+  return false; // extension tokens never touch captures
+}
+
+export const SCOPE_ERROR =
+  "This API token cannot access Audio recordings. Create a captures token in Settings → API tokens.";
+
+/** Strip control characters (incl. newlines) from folder/tag names. */
+export function cleanName(raw: string): string {
+  // eslint-disable-next-line no-control-regex -- control characters are exactly what must be removed
+  return raw.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Create the starter folders the first time a user opens Captures.
+ * Seeded only for a genuinely new captures user (no folders AND no
+ * captures), so deleting every folder later does not resurrect them.
+ * Race-safe via the (user_id, lower(name)) unique index.
+ */
 export async function ensureDefaultFolders(userId: number) {
   const existing = await db
     .select({ id: folders.id })
@@ -57,9 +113,16 @@ export async function ensureDefaultFolders(userId: number) {
     .where(eq(folders.userId, userId))
     .limit(1);
   if (existing.length) return;
-  await db.insert(folders).values(
-    DEFAULT_FOLDERS.map((f, i) => ({ userId, name: f.name, color: f.color, sortOrder: i }))
-  );
+  const existingCaptures = await db
+    .select({ id: captures.id })
+    .from(captures)
+    .where(eq(captures.userId, userId))
+    .limit(1);
+  if (existingCaptures.length) return;
+  await db
+    .insert(folders)
+    .values(DEFAULT_FOLDERS.map((f, i) => ({ userId, name: f.name, color: f.color, sortOrder: i })))
+    .onConflictDoNothing();
 }
 
 export async function listFolders(userId: number) {
@@ -71,11 +134,13 @@ export async function listFolders(userId: number) {
     .orderBy(asc(folders.sortOrder), asc(folders.name));
 }
 
-async function findFolderByName(userId: number, name: string) {
+export async function findFolderByName(userId: number, name: string) {
+  // Exact case-insensitive equality — never ILIKE, so "%"/"_" in a name
+  // cannot match an unrelated folder.
   const rows = await db
     .select()
     .from(folders)
-    .where(and(eq(folders.userId, userId), ilike(folders.name, name)))
+    .where(and(eq(folders.userId, userId), sql`lower(${folders.name}) = lower(${name})`))
     .limit(1);
   return rows[0] ?? null;
 }
@@ -91,7 +156,12 @@ export async function resolveFolder(
   input: { folderId?: unknown; folderName?: unknown; kind?: string; allowUnfiled?: boolean }
 ): Promise<{ folderId: number | null } | { error: string }> {
   if (input.folderId !== undefined && input.folderId !== null && input.folderId !== "") {
-    const id = Number(input.folderId);
+    const id =
+      typeof input.folderId === "number"
+        ? input.folderId
+        : typeof input.folderId === "string" && /^\d+$/.test(input.folderId.trim())
+          ? Number(input.folderId)
+          : NaN;
     if (!Number.isInteger(id) || id <= 0) return { error: "folderId must be a positive integer" };
     const rows = await db
       .select({ id: folders.id })
@@ -102,7 +172,10 @@ export async function resolveFolder(
     return { folderId: id };
   }
 
-  let name = typeof input.folderName === "string" ? input.folderName.trim() : "";
+  if (input.folderName !== undefined && typeof input.folderName !== "string") {
+    return { error: "folderName must be a string" };
+  }
+  let name = typeof input.folderName === "string" ? cleanName(input.folderName) : "";
   if (!name && !input.allowUnfiled) {
     name = (input.kind && KIND_TO_FOLDER[input.kind]) || "Inbox";
   }
@@ -117,13 +190,19 @@ export async function resolveFolder(
   const inserted = await db
     .insert(folders)
     .values({ userId, name, color: preset?.color ?? "#6366f1", sortOrder: 100 })
+    .onConflictDoNothing()
     .returning();
-  return { folderId: inserted[0].id };
+  if (inserted.length) return { folderId: inserted[0].id };
+  // Lost a create race — the folder exists now.
+  const raced = await findFolderByName(userId, name);
+  if (raced) return { folderId: raced.id };
+  return { error: "Could not create folder" };
 }
 
 /**
  * Resolve tag ids from ids and/or names, creating named tags that don't
  * exist yet (case-insensitive match), reusing the existing tags table.
+ * Capped and deduped so one request cannot spam the tags table.
  */
 export async function resolveTagIds(
   userId: number,
@@ -134,6 +213,9 @@ export async function resolveTagIds(
   if (input.tagIds !== undefined) {
     if (!Array.isArray(input.tagIds) || !input.tagIds.every((t) => Number.isInteger(t) && (t as number) > 0)) {
       return { error: "tagIds must be an array of positive integers" };
+    }
+    if (input.tagIds.length > MAX_TAGS_PER_CAPTURE) {
+      return { error: `At most ${MAX_TAGS_PER_CAPTURE} tags per capture` };
     }
     if (input.tagIds.length) {
       const owned = await db.select({ id: tags.id }).from(tags).where(eq(tags.userId, userId));
@@ -149,14 +231,25 @@ export async function resolveTagIds(
     if (!Array.isArray(input.tags) || !input.tags.every((t) => typeof t === "string")) {
       return { error: "tags must be an array of tag names" };
     }
+    const names: string[] = [];
+    const seen = new Set<string>();
     for (const raw of input.tags as string[]) {
-      const name = raw.trim().replace(/^#/, "");
+      const name = cleanName(raw.replace(/^#/, ""));
       if (!name) continue;
       if (name.length > 64) return { error: "Tag names must be 64 characters or fewer" };
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      names.push(name);
+    }
+    if (names.length + ids.size > MAX_TAGS_PER_CAPTURE) {
+      return { error: `At most ${MAX_TAGS_PER_CAPTURE} tags per capture` };
+    }
+    for (const name of names) {
       const existing = await db
         .select()
         .from(tags)
-        .where(and(eq(tags.userId, userId), ilike(tags.name, name)))
+        .where(and(eq(tags.userId, userId), sql`lower(${tags.name}) = lower(${name})`))
         .limit(1);
       if (existing.length) {
         ids.add(existing[0].id);
@@ -173,6 +266,10 @@ export async function resolveTagIds(
 export function normaliseKind(value: unknown): string {
   const kind = typeof value === "string" ? value.trim().toLowerCase() : "";
   return (CAPTURE_KINDS as readonly string[]).includes(kind) ? kind : "note";
+}
+
+export function isValidKind(value: unknown): boolean {
+  return typeof value === "string" && (CAPTURE_KINDS as readonly string[]).includes(value.trim().toLowerCase());
 }
 
 export function normaliseSource(value: unknown, fallback = "manual"): string {

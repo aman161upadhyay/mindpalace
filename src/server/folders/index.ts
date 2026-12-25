@@ -1,22 +1,50 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { and, eq, ilike, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { db } from "../../lib/db";
 import { captures, folders } from "../../schema";
 import { applyCors } from "../../lib/cors";
-import { getCaptureUserId, listFolders } from "../captures/shared";
+import { rateLimit, getClientIp } from "../../lib/rate-limit";
+import {
+  SCOPE_ERROR,
+  captureScopeAllows,
+  cleanName,
+  findFolderByName,
+  getCaptureAuth,
+  listFolders,
+} from "../captures/shared";
 
-// Capture folders API (cookie or API-token auth, like /api/captures).
+// Capture folders API (cookie or scoped API-token auth, like /api/captures).
 //   GET    /api/folders            (with live capture counts)
 //   POST   /api/folders { name, color?, sortOrder? }  (idempotent by name)
 //   PATCH  /api/folders/:id { name?, color?, sortOrder? }
 //   DELETE /api/folders/:id        (captures become unfiled, never deleted)
 
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+const INT32_MIN = -2_147_483_648;
+const INT32_MAX = 2_147_483_647;
+
+function validSortOrder(value: unknown): value is number {
+  return Number.isInteger(value) && (value as number) >= INT32_MIN && (value as number) <= INT32_MAX;
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (applyCors(req, res)) return;
 
   try {
-    const userId = await getCaptureUserId(req);
-    if (!userId) return res.status(401).json({ error: "Not authenticated" });
+    const ip = getClientIp(req.headers);
+    if (!rateLimit(`folders-ip:${ip}`, { windowMs: 60_000, max: 300 }).allowed) {
+      return res.status(429).json({ error: "Too many requests, please try again later" });
+    }
+
+    const authResult = await getCaptureAuth(req);
+    if ("error" in authResult) return res.status(authResult.status).json({ error: authResult.error });
+    const { userId, scope } = authResult.auth;
+
+    const op = req.method === "GET" ? "folders-read" : "modify";
+    if (!captureScopeAllows(scope, op)) return res.status(403).json({ error: SCOPE_ERROR });
+    if (op === "modify" && !rateLimit(`folders-modify:${userId}`, { windowMs: 60_000, max: 120 }).allowed) {
+      return res.status(429).json({ error: "Too many changes in a minute, please wait" });
+    }
 
     const idParam = req.query.id as string | undefined;
 
@@ -35,20 +63,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         const body = req.body ?? {};
         const update: Record<string, unknown> = { updatedAt: new Date() };
         if (body.name !== undefined) {
-          if (typeof body.name !== "string" || !body.name.trim() || body.name.trim().length > 64) {
+          const name = typeof body.name === "string" ? cleanName(body.name) : "";
+          if (!name || name.length > 64) {
             return res.status(400).json({ error: "Folder name must be 1–64 characters" });
           }
-          update.name = body.name.trim();
+          const clash = await findFolderByName(userId, name);
+          if (clash && clash.id !== id) {
+            return res.status(409).json({ error: `A folder named “${clash.name}” already exists` });
+          }
+          update.name = name;
         }
         if (body.color !== undefined) {
-          if (typeof body.color !== "string" || !/^#[0-9a-fA-F]{6}$/.test(body.color)) {
+          if (typeof body.color !== "string" || !HEX_COLOR.test(body.color)) {
             return res.status(400).json({ error: "Color must be a valid hex color (e.g. #6366f1)" });
           }
           update.color = body.color;
         }
         if (body.sortOrder !== undefined) {
-          if (!Number.isInteger(body.sortOrder)) {
-            return res.status(400).json({ error: "sortOrder must be an integer" });
+          if (!validSortOrder(body.sortOrder)) {
+            return res.status(400).json({ error: "sortOrder must be a 32-bit integer" });
           }
           update.sortOrder = body.sortOrder;
         }
@@ -57,6 +90,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           .set(update)
           .where(and(eq(folders.id, id), eq(folders.userId, userId)))
           .returning();
+        if (!updated.length) return res.status(404).json({ error: "Folder not found" });
         return res.status(200).json(updated[0]);
       }
 
@@ -84,22 +118,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     if (req.method === "POST") {
       const body = req.body ?? {};
-      const name = typeof body.name === "string" ? body.name.trim() : "";
+      const name = typeof body.name === "string" ? cleanName(body.name) : "";
       if (!name || name.length > 64) {
         return res.status(400).json({ error: "Folder name must be 1–64 characters" });
       }
-      const color = body.color || "#6366f1";
-      if (!/^#[0-9a-fA-F]{6}$/.test(color)) {
+      const color = body.color === undefined ? "#6366f1" : body.color;
+      if (typeof color !== "string" || !HEX_COLOR.test(color)) {
         return res.status(400).json({ error: "Color must be a valid hex color (e.g. #6366f1)" });
+      }
+      if (body.sortOrder !== undefined && !validSortOrder(body.sortOrder)) {
+        return res.status(400).json({ error: "sortOrder must be a 32-bit integer" });
       }
 
       await listFolders(userId); // ensure starter folders exist first
-      const existing = await db
-        .select()
-        .from(folders)
-        .where(and(eq(folders.userId, userId), ilike(folders.name, name)))
-        .limit(1);
-      if (existing.length) return res.status(200).json(existing[0]);
+      const existing = await findFolderByName(userId, name);
+      if (existing) return res.status(200).json(existing);
 
       const inserted = await db
         .insert(folders)
@@ -107,10 +140,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           userId,
           name,
           color,
-          sortOrder: Number.isInteger(body.sortOrder) ? body.sortOrder : 100,
+          sortOrder: validSortOrder(body.sortOrder) ? body.sortOrder : 100,
         })
+        .onConflictDoNothing()
         .returning();
-      return res.status(201).json(inserted[0]);
+      if (inserted.length) return res.status(201).json(inserted[0]);
+      const raced = await findFolderByName(userId, name);
+      if (raced) return res.status(200).json(raced);
+      return res.status(500).json({ error: "Could not create folder" });
     }
 
     return res.status(405).json({ error: "Method not allowed" });

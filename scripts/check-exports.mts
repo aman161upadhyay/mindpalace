@@ -87,7 +87,7 @@ const diaryNote = capturePack.find((f: any) => f.filename === "captures/Diary.md
 ok("diary note is chronological (earlier entry first)", diaryNote.indexOf("Earlier entry") < diaryNote.indexOf("Glacier day"), diaryNote.slice(0, 300));
 ok("capture body rule/heading lines are escaped", diaryNote.includes("\\---") && diaryNote.includes("\\# not a heading"), diaryNote);
 const capturesJsonl = capturePack.find((f: any) => f.filename === "captures.jsonl").content.trim().split("\n").map((l: string) => JSON.parse(l));
-ok("captures.jsonl has folder/kind/source/tags", capturesJsonl.length === 3 && capturesJsonl[0].folder === "Diary" && capturesJsonl[0].source === "muse-audio" && capturesJsonl[0].tags[0] === "Chile", JSON.stringify(capturesJsonl[0]).slice(0, 150));
+ok("captures.jsonl is chronological with folder/kind/source/tags", capturesJsonl.length === 3 && capturesJsonl[0].title === "Earlier entry" && capturesJsonl.some((c: any) => c.folder === "Diary" && c.source === "muse-audio" && c.tags[0] === "Chile"), JSON.stringify(capturesJsonl).slice(0, 200));
 ok("AI pack without captures has no captures files (back-compat)", !names2.some((n: string) => n.startsWith("captures")), names2.join(", "));
 
 console.log(`\nSUMMARY: ${pass} passed, ${fail} failed`);

@@ -19,13 +19,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     if (req.method === "POST") {
-      const { label } = req.body ?? {};
+      const { label, scope } = req.body ?? {};
+      const validScopes = ["extension", "captures:write", "captures:full"];
+      const tokenScope = scope === undefined ? "extension" : scope;
+      if (!validScopes.includes(tokenScope))
+        return res.status(400).json({ error: `Scope must be one of: ${validScopes.join(", ")}` });
       const rawLabel = typeof label === "string" ? label.trim() : "";
       if (rawLabel.length > 128)
         return res.status(400).json({ error: "Label must be 128 characters or fewer" });
-      const tokenLabel = rawLabel || "Chrome Extension";
+      const defaultLabel =
+        tokenScope === "extension" ? "Chrome Extension" : tokenScope === "captures:write" ? "Audio recordings (add only)" : "Audio recordings (full)";
+      const tokenLabel = rawLabel || defaultLabel;
       const tokenValue = `hc_${randomBytes(20).toString("hex")}`;
-      const inserted = await db.insert(apiTokens).values({ userId, token: tokenValue, label: tokenLabel }).returning();
+      const inserted = await db
+        .insert(apiTokens)
+        .values({ userId, token: tokenValue, label: tokenLabel, scope: tokenScope })
+        .returning();
       return res.status(201).json(inserted[0]);
     }
 

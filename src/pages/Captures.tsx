@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import {
   BookOpen,
@@ -46,6 +46,14 @@ const SOURCE_LABELS: Record<string, string> = {
   api: "via API",
 };
 
+class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: "include",
@@ -53,9 +61,13 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
     ...init,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+  if (!res.ok) {
+    throw new ApiError((data as { error?: string }).error || `Request failed (${res.status})`, res.status);
+  }
   return data as T;
 }
+
+const PAGE_SIZE = 200;
 
 /** Local calendar day key, yyyy-mm-dd. */
 function dayKey(date: Date): string {
@@ -65,7 +77,9 @@ function dayKey(date: Date): string {
 
 function dayHeading(key: string): string {
   const today = dayKey(new Date());
-  const yesterday = dayKey(new Date(Date.now() - 86_400_000));
+  const yDate = new Date();
+  yDate.setDate(yDate.getDate() - 1);
+  const yesterday = dayKey(yDate);
   if (key === today) return "Today";
   if (key === yesterday) return "Yesterday";
   const [y, m, d] = key.split("-").map(Number);
@@ -82,7 +96,13 @@ export default function Captures() {
   const [folders, setFolders] = useState<Folder[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
   const [allCaptures, setAllCaptures] = useState<Capture[]>([]);
+  const [totalMatches, setTotalMatches] = useState<number | null>(null);
+  const [meta, setMeta] = useState<{ total: number; unfiled: number; tagCounts: Record<string, number> } | null>(null);
+  const [calendarDays, setCalendarDays] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const requestSeq = useRef(0);
   const [selectedFolder, setSelectedFolder] = useState<number | "all" | "none">("all");
   const [selectedTagId, setSelectedTagId] = useState<number | null>(null);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
@@ -109,57 +129,149 @@ export default function Captures() {
   const [editBody, setEditBody] = useState("");
   const [editFolderId, setEditFolderId] = useState<string>("");
   const [editTags, setEditTags] = useState("");
+  const [editUnknownTagIds, setEditUnknownTagIds] = useState<number[]>([]);
+
+  const selectedFolderName =
+    typeof selectedFolder === "number" ? folders.find((f) => f.id === selectedFolder)?.name : undefined;
+  const isDiary = selectedFolderName?.toLowerCase() === "diary";
+  const sortMode = sortOverride ?? (isDiary ? "chronological" : "newest");
 
   const loadMeta = useCallback(async () => {
-    const [folderData, tagData] = await Promise.all([
+    const [folderResult, tagResult, metaResult] = await Promise.allSettled([
       api<Folder[]>("/api/folders"),
       api<Tag[]>("/api/tags"),
+      api<{ total: number; unfiled: number; tagCounts: Record<string, number> }>("/api/captures?action=meta"),
     ]);
-    setFolders(folderData);
-    setTags(tagData);
+    if (folderResult.status === "fulfilled") setFolders(folderResult.value);
+    if (tagResult.status === "fulfilled") setTags(tagResult.value);
+    if (metaResult.status === "fulfilled") setMeta(metaResult.value);
+    const failure = [folderResult, tagResult, metaResult].find((r) => r.status === "rejected");
+    if (failure && failure.status === "rejected") throw failure.reason;
   }, []);
 
-  const loadCaptures = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams({ limit: "500" });
+  const buildListParams = useCallback(
+    (offset: number) => {
+      const params = new URLSearchParams({
+        limit: String(PAGE_SIZE),
+        offset: String(offset),
+        order: sortMode === "chronological" ? "asc" : "desc",
+      });
       if (showTrash) params.set("action", "trash");
       if (search.trim()) params.set("q", search.trim());
-      const data = await api<Capture[]>(`/api/captures?${params.toString()}`);
-      setAllCaptures(data);
+      if (selectedFolder === "none") params.set("folderId", "none");
+      else if (typeof selectedFolder === "number") params.set("folderId", String(selectedFolder));
+      if (selectedTagId) params.set("tagId", String(selectedTagId));
+      if (selectedDate) {
+        params.set("day", selectedDate);
+        params.set("tzOffset", String(new Date().getTimezoneOffset()));
+      }
+      return params;
+    },
+    [search, showTrash, selectedFolder, selectedTagId, selectedDate, sortMode]
+  );
+
+  const loadCaptures = useCallback(async () => {
+    const seq = ++requestSeq.current;
+    try {
+      const res = await fetch(`/api/captures?${buildListParams(0).toString()}`, { credentials: "include" });
+      const data = await res.json().catch(() => ({}));
+      if (seq !== requestSeq.current) return; // a newer request superseded this one
+      if (!res.ok) throw new ApiError(data.error || `Request failed (${res.status})`, res.status);
+      setAllCaptures(data as Capture[]);
+      const total = Number(res.headers.get("X-Total-Count"));
+      setTotalMatches(Number.isFinite(total) ? total : (data as Capture[]).length);
+      setLoadError(null);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not load recordings");
+      if (seq !== requestSeq.current) return;
+      if (e instanceof ApiError && e.status === 401) {
+        navigate("/login");
+        return;
+      }
+      setLoadError(e instanceof Error ? e.message : "Could not load recordings");
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
-  }, [search, showTrash]);
+  }, [buildListParams, navigate]);
+
+  const loadMore = useCallback(async () => {
+    const seq = requestSeq.current;
+    setLoadingMore(true);
+    try {
+      const res = await fetch(`/api/captures?${buildListParams(allCaptures.length).toString()}`, {
+        credentials: "include",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (seq !== requestSeq.current) return;
+      if (!res.ok) throw new ApiError(data.error || `Request failed (${res.status})`, res.status);
+      setAllCaptures((prev) => [...prev, ...(data as Capture[])]);
+      const total = Number(res.headers.get("X-Total-Count"));
+      if (Number.isFinite(total)) setTotalMatches(total);
+    } catch (e) {
+      if (seq === requestSeq.current) {
+        toast.error(e instanceof Error ? e.message : "Could not load more recordings");
+      }
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [allCaptures.length, buildListParams]);
 
   useEffect(() => {
-    loadMeta().catch((e) => toast.error(e instanceof Error ? e.message : "Could not load folders"));
-  }, [loadMeta]);
+    loadMeta().catch((e) => {
+      if (e instanceof ApiError && e.status === 401) navigate("/login");
+      else setLoadError(e instanceof Error ? e.message : "Could not load folders");
+    });
+  }, [loadMeta, navigate]);
 
   useEffect(() => {
     const t = setTimeout(loadCaptures, search ? 300 : 0);
     return () => clearTimeout(t);
   }, [loadCaptures, search]);
 
+  // Calendar counts come from the server for the visible month, so they
+  // stay correct no matter how many entries exist.
+  useEffect(() => {
+    if (view !== "calendar" || showTrash) return;
+    const month = `${calendarMonth.getFullYear()}-${String(calendarMonth.getMonth() + 1).padStart(2, "0")}`;
+    const params = new URLSearchParams({
+      action: "calendar",
+      month,
+      tzOffset: String(new Date().getTimezoneOffset()),
+    });
+    if (search.trim()) params.set("q", search.trim());
+    if (selectedFolder === "none") params.set("folderId", "none");
+    else if (typeof selectedFolder === "number") params.set("folderId", String(selectedFolder));
+    if (selectedTagId) params.set("tagId", String(selectedTagId));
+    let cancelled = false;
+    api<{ days: Record<string, number> }>(`/api/captures?${params.toString()}`)
+      .then((data) => {
+        if (!cancelled) setCalendarDays(data.days);
+      })
+      .catch(() => {
+        if (!cancelled) setCalendarDays({});
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [view, showTrash, calendarMonth, search, selectedFolder, selectedTagId]);
+
+  // A form folder that was deleted must not keep failing every save.
+  useEffect(() => {
+    if (formFolderId && !folders.some((f) => String(f.id) === formFolderId)) setFormFolderId("");
+    if (editFolderId && !folders.some((f) => String(f.id) === editFolderId)) setEditFolderId("");
+  }, [folders, formFolderId, editFolderId]);
+
   const tagById = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags]);
-  const totalCount = folders.reduce((sum, f) => sum + (f.captureCount ?? 0), 0);
-  const selectedFolderName =
-    typeof selectedFolder === "number" ? folders.find((f) => f.id === selectedFolder)?.name : undefined;
-  const isDiary = selectedFolderName?.toLowerCase() === "diary";
-  const sortMode = sortOverride ?? (isDiary ? "chronological" : "newest");
+  const totalCount = meta?.total ?? folders.reduce((sum, f) => sum + (f.captureCount ?? 0), 0);
 
   // Tag folders: every tag the owner has given an entry becomes a folder
   // view containing those entries (an entry can live in its folder and in
-  // several tag folders at once, so these are views, not copies).
+  // several tag folders at once, so these are views, not copies). Counts
+  // are global, from /api/captures?action=meta.
   const tagCounts = useMemo(() => {
     const counts = new Map<number, number>();
-    for (const capture of allCaptures) {
-      for (const id of parseTagIds(capture.tagIds)) counts.set(id, (counts.get(id) ?? 0) + 1);
-    }
+    for (const [id, n] of Object.entries(meta?.tagCounts ?? {})) counts.set(Number(id), n);
     return counts;
-  }, [allCaptures]);
+  }, [meta]);
   const tagFolders = useMemo(
     () =>
       tags
@@ -168,26 +280,8 @@ export default function Captures() {
     [tags, tagCounts]
   );
 
-  const folderTagFiltered = useMemo(
-    () =>
-      allCaptures.filter((capture) => {
-        if (selectedFolder === "none" && capture.folderId !== null) return false;
-        if (typeof selectedFolder === "number" && capture.folderId !== selectedFolder) return false;
-        if (selectedTagId && !parseTagIds(capture.tagIds).includes(selectedTagId)) return false;
-        return true;
-      }),
-    [allCaptures, selectedFolder, selectedTagId]
-  );
-
-  const visible = useMemo(() => {
-    const filtered = selectedDate
-      ? folderTagFiltered.filter((c) => dayKey(new Date(c.createdAt)) === selectedDate)
-      : folderTagFiltered;
-    const sorted = [...filtered].sort(
-      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-    );
-    return sortMode === "chronological" ? sorted : sorted.reverse();
-  }, [folderTagFiltered, selectedDate, sortMode]);
+  const visible = allCaptures;
+  const hasMore = totalMatches !== null && allCaptures.length < totalMatches;
 
   const groupedByDay = useMemo(() => {
     const groups: { key: string; items: Capture[] }[] = [];
@@ -200,19 +294,26 @@ export default function Captures() {
     return groups;
   }, [visible]);
 
-  const calendarCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const capture of folderTagFiltered) {
-      const key = dayKey(new Date(capture.createdAt));
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-    return counts;
-  }, [folderTagFiltered]);
+  const calendarCounts = useMemo(
+    () => new Map(Object.entries(calendarDays)),
+    [calendarDays]
+  );
 
   function selectFolder(folder: number | "all" | "none") {
     setSelectedFolder(folder);
     setShowTrash(false);
     setSortOverride(null);
+  }
+
+  function toggleTrash() {
+    // Trash is its own view: folder/tag/date/search filters do not apply,
+    // so an "empty" trash never hides trashed entries behind stale filters.
+    setShowTrash((v) => !v);
+    setSelectedFolder("all");
+    setSelectedTagId(null);
+    setSelectedDate(null);
+    setSearch("");
+    setView("list");
   }
 
   async function handleCreateFolder() {
@@ -246,7 +347,7 @@ export default function Captures() {
     }
     setSaving(true);
     try {
-      await api("/api/captures", {
+      const saved = await api<Capture>("/api/captures", {
         method: "POST",
         body: JSON.stringify({
           title: title.trim() || undefined,
@@ -260,7 +361,12 @@ export default function Captures() {
       setTitle("");
       setBody("");
       setFormTags("");
-      await Promise.all([loadMeta(), loadCaptures()]);
+      setSearch("");
+      setSelectedTagId(null);
+      setSelectedDate(null);
+      setShowTrash(false);
+      setSelectedFolder(saved.folderId ?? "none");
+      await loadMeta();
       toast.success("Saved to Mind Palace");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Could not save recording");
@@ -274,7 +380,9 @@ export default function Captures() {
     setEditTitle(capture.title);
     setEditBody(capture.body);
     setEditFolderId(capture.folderId ? String(capture.folderId) : "");
-    setEditTags(parseTagIds(capture.tagIds).map((id) => tagById.get(id)?.name).filter(Boolean).join(", "));
+    const ids = parseTagIds(capture.tagIds);
+    setEditUnknownTagIds(ids.filter((id) => !tagById.has(id)));
+    setEditTags(ids.map((id) => tagById.get(id)?.name).filter(Boolean).join(", "));
   }
 
   async function handleSaveEdit(id: number) {
@@ -286,6 +394,7 @@ export default function Captures() {
           body: editBody,
           folderId: editFolderId ? Number(editFolderId) : null,
           tags: editTags.split(",").map((t) => t.trim()).filter(Boolean),
+          tagIds: editUnknownTagIds,
         }),
       });
       setEditingId(null);
@@ -396,6 +505,15 @@ export default function Captures() {
             {folders.map((folder) => (
               <div
                 key={folder.id}
+                role="button"
+                tabIndex={0}
+                aria-pressed={selectedFolder === folder.id && !showTrash}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    selectFolder(folder.id);
+                  }
+                }}
                 className={`group flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm cursor-pointer transition-colors ${
                   selectedFolder === folder.id && !showTrash
                     ? "bg-primary/10 text-primary"
@@ -407,7 +525,7 @@ export default function Captures() {
                 <span className="flex-1 truncate">{folder.name}</span>
                 <span className="text-xs text-muted-foreground">{folder.captureCount ?? 0}</span>
                 <button
-                  className="opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-destructive transition-all"
+                  className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-muted-foreground hover:text-destructive transition-all"
                   aria-label={`Delete folder ${folder.name}`}
                   onClick={(e) => { e.stopPropagation(); handleDeleteFolder(folder); }}
                 >
@@ -424,11 +542,13 @@ export default function Captures() {
               }`}
             >
               <FolderIcon className="w-3.5 h-3.5" /> Unfiled
+              <span className="ml-auto text-xs text-muted-foreground">{meta?.unfiled ?? 0}</span>
             </button>
           </div>
 
           <div className="flex gap-1.5 mt-3 px-1">
             <Input
+              maxLength={64}
               placeholder="New folder"
               value={newFolderName}
               onChange={(e) => setNewFolderName(e.target.value)}
@@ -474,7 +594,7 @@ export default function Captures() {
 
         <div className="p-3 border-t border-border space-y-1">
           <button
-            onClick={() => setShowTrash((v) => !v)}
+            onClick={toggleTrash}
             className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition-colors ${
               showTrash ? "bg-primary/10 text-primary" : "hover:bg-sidebar-accent text-sidebar-foreground"
             }`}
@@ -520,12 +640,14 @@ export default function Captures() {
           <div className="max-w-3xl mx-auto mt-3 flex flex-wrap items-center gap-2 text-xs">
             <div className="flex rounded-full border border-border bg-secondary/50 p-0.5">
               <button
+                aria-pressed={view === "list"}
                 onClick={() => setView("list")}
                 className={`flex items-center gap-1 px-2.5 py-1 rounded-full ${view === "list" ? "bg-primary text-primary-foreground font-medium" : "text-muted-foreground"}`}
               >
                 <List className="w-3 h-3" /> List
               </button>
               <button
+                aria-pressed={view === "calendar"}
                 onClick={() => setView("calendar")}
                 className={`flex items-center gap-1 px-2.5 py-1 rounded-full ${view === "calendar" ? "bg-primary text-primary-foreground font-medium" : "text-muted-foreground"}`}
               >
@@ -560,7 +682,7 @@ export default function Captures() {
               </button>
             )}
             <span className="text-muted-foreground ml-auto">
-              {visible.length} {visible.length === 1 ? "entry" : "entries"}
+              {totalMatches ?? visible.length} {(totalMatches ?? visible.length) === 1 ? "entry" : "entries"}
               {selectedFolderName ? ` in ${selectedFolderName}` : ""}
             </span>
           </div>
@@ -592,10 +714,22 @@ export default function Captures() {
               </button>
             ))}
             <button
-              onClick={() => setShowTrash((v) => !v)}
+              onClick={() => selectFolder("none")}
+              className={`px-3 py-1 rounded-full text-xs border shrink-0 ${selectedFolder === "none" && !showTrash ? "bg-primary/10 text-primary border-primary/40" : "border-border"}`}
+            >
+              Unfiled
+            </button>
+            <button
+              onClick={toggleTrash}
               className={`px-3 py-1 rounded-full text-xs border shrink-0 ${showTrash ? "bg-primary/10 text-primary border-primary/40" : "border-border"}`}
             >
               Trash
+            </button>
+            <button
+              onClick={() => navigate("/settings")}
+              className="px-3 py-1 rounded-full text-xs border shrink-0 border-border"
+            >
+              Settings
             </button>
           </div>
         </header>
@@ -683,12 +817,14 @@ export default function Captures() {
                   Assistants save through the API with a token from Settings. Text only — no audio is stored.
                 </p>
                 <Input
+                  maxLength={512}
                   placeholder="Title (optional — derived from the first line)"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   className="mb-2 bg-secondary/50"
                 />
                 <Textarea
+                  maxLength={100000}
                   placeholder="Today I did the glacier navigation trip in Chile and it looks amazing…"
                   value={body}
                   onChange={(e) => setBody(e.target.value)}
@@ -732,13 +868,24 @@ export default function Captures() {
 
             {loading ? (
               <p className="text-sm text-muted-foreground py-8 text-center">Loading recordings…</p>
+            ) : loadError ? (
+              <div className="py-8 text-center space-y-3">
+                <p className="text-sm text-muted-foreground">
+                  Could not load your recordings: {loadError}
+                </p>
+                <Button size="sm" variant="outline" onClick={() => { setLoading(true); loadMeta().catch(() => {}); loadCaptures(); }}>
+                  Try again
+                </Button>
+              </div>
             ) : visible.length === 0 ? (
               <p className="text-sm text-muted-foreground py-8 text-center">
                 {showTrash
                   ? "Trash is empty."
-                  : selectedDate
-                    ? `No transcriptions on ${dayHeading(selectedDate)}.`
-                    : "No recordings here yet. Dictate one to Muse, or add it above."}
+                  : search.trim()
+                    ? `No transcriptions match “${search.trim()}”.`
+                    : selectedDate
+                      ? `No transcriptions on ${dayHeading(selectedDate)}.`
+                      : "No recordings here yet. Dictate one to Muse, or add it above."}
               </p>
             ) : (
               groupedByDay.map((group) => (
@@ -777,7 +924,7 @@ export default function Captures() {
                       ) : (
                         <>
                           <div className="flex items-start gap-3">
-                            <h3 className="font-medium flex-1 min-w-0">{capture.title || "Untitled transcription"}</h3>
+                            <h3 className="font-medium flex-1 min-w-0 break-words">{capture.title || "Untitled transcription"}</h3>
                             {!showTrash && (
                               <>
                                 <button
@@ -797,7 +944,7 @@ export default function Captures() {
                               </>
                             )}
                           </div>
-                          <p className="text-[15px] leading-relaxed whitespace-pre-wrap mt-2 text-foreground/90">{capture.body}</p>
+                          <p className="text-[15px] leading-relaxed whitespace-pre-wrap break-words mt-2 text-foreground/90">{capture.body}</p>
                           <div className="flex flex-wrap items-center gap-1.5 mt-4">
                             {parseTagIds(capture.tagIds).map((id) => {
                               const tag = tagById.get(id);
@@ -841,6 +988,15 @@ export default function Captures() {
                   ))}
                 </section>
               ))
+            )}
+            {hasMore && !loading && !loadError && (
+              <div className="text-center pt-2">
+                <Button variant="outline" onClick={loadMore} disabled={loadingMore}>
+                  {loadingMore
+                    ? "Loading…"
+                    : `Load more (${visible.length} of ${totalMatches} shown)`}
+                </Button>
+              </div>
             )}
           </div>
         </div>

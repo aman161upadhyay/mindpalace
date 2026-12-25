@@ -70,6 +70,7 @@ export default function Privacy() {
                 ["Highlighted text", "The text you choose to save from a web page."],
                 ["Source URL & page title", "Where the highlight came from."],
                 ["Notes & tags", "Any annotations you add inside the app."],
+                ["Audio recordings", "Text transcriptions of entries you dictate or type to an assistant (or add manually), organised in folders such as Diary, Ideas and Facts. No audio files are stored — only the text."],
                 ["Account info", "Your username and email address, used to log in."],
                 ["Usage data", "Basic server logs (timestamps, HTTP status codes) for debugging. No analytics third parties."],
               ].map(([label, desc]) => (
@@ -115,7 +116,7 @@ export default function Privacy() {
               Who can see your data
             </h2>
             <p>
-              Only you. We do not sell or monetise your highlights or personal information, and we do not read them. We do not send your highlights to any AI service. If you turn on the daily email, highlights are emailed to you through{" "}
+              Only you. We do not sell or monetise your highlights, recordings, or personal information, and we do not read them. We do not send your highlights or recordings to any AI service. Audio recordings arrive <em>from</em> an assistant you choose (such as Muse, via an API token you create in Settings); Mind Palace itself never calls an AI service. If you export an AI Brain Pack and upload it to an AI tool, that upload is yours — the export screen lets you leave recordings, and separately your Diary folder, out of the pack. If you turn on the daily email, highlights are emailed to you through{" "}
               <span className="text-foreground font-medium">Resend</span>. If you connect Notion in Settings, the highlights you sync are sent to your own Notion workspace using the token you provide. We may also disclose data if required by law, in which case we would notify you if legally permitted to do so.
             </p>
           </section>

@@ -40,8 +40,27 @@ let r = await api("POST", "/api/auth/register", {
   body: { username, email: username + "@example.com", password: "CapturesPassw0rd!" },
 });
 ok("register works", r.status === 201, "got " + r.status + " " + JSON.stringify(r.data));
-const token = r.data.apiToken;
-ok("register returns an API token", typeof token === "string" && token.startsWith("hc_"));
+const extensionToken = r.data.apiToken;
+ok("register returns an extension API token", typeof extensionToken === "string" && extensionToken.startsWith("hc_"));
+
+// Extension tokens must NOT reach the diary; a captures token is separate.
+r = await api("GET", "/api/captures", { bearer: extensionToken });
+ok("extension token cannot read captures (403)", r.status === 403, "got " + r.status);
+r = await api("POST", "/api/captures", { bearer: extensionToken, body: { text: "extension should not write diary" } });
+ok("extension token cannot write captures (403)", r.status === 403, "got " + r.status);
+r = await api("POST", "/api/tokens", { useCookie: true, body: { label: "Test captures full", scope: "captures:full" } });
+ok("create captures:full token", r.status === 201 && r.data.scope === "captures:full", JSON.stringify(r.data));
+const token = r.data.token;
+r = await api("POST", "/api/tokens", { useCookie: true, body: { label: "Test captures write", scope: "captures:write" } });
+const writeToken = r.data.token;
+r = await api("POST", "/api/captures", { bearer: writeToken, body: { text: "add-only token entry", kind: "note" } });
+ok("captures:write token can add", r.status === 201, "got " + r.status);
+r = await api("GET", "/api/captures", { bearer: writeToken });
+ok("captures:write token cannot read (403)", r.status === 403, "got " + r.status);
+r = await api("GET", "/api/folders", { bearer: writeToken });
+ok("captures:write token can list folders", r.status === 200, "got " + r.status);
+r = await api("POST", "/api/extension/save", { body: { apiToken: token, text: "x", sourceUrl: "https://example.com" } });
+ok("captures token cannot use extension save (403)", r.status === 403, "got " + r.status);
 
 // Unauthenticated access is refused.
 r = await api("GET", "/api/captures");
@@ -116,23 +135,60 @@ ok("trash lists the capture", r.data.some((c) => c.id === diaryId), JSON.stringi
 r = await api("PATCH", `/api/captures/${diaryId}?action=restore`, { useCookie: true });
 ok("restore works", r.status === 200, "got " + r.status);
 
-// AI Brain Pack includes captures.
+// AI Brain Pack: captures included, Diary excluded unless opted in.
 r = await api("GET", "/api/highlights?action=export&format=ai-pack", { useCookie: true });
-const packNames = (r.data.files || []).map((f) => f.filename);
-ok("AI Brain Pack includes captures/Diary.md + captures.jsonl",
-  packNames.includes("captures/Diary.md") && packNames.includes("captures.jsonl"), packNames.join(","));
+let packNames = (r.data.files || []).map((f) => f.filename);
+ok("AI Brain Pack includes captures but excludes Diary by default",
+  packNames.includes("captures/Ideas.md") && packNames.includes("captures.jsonl") && !packNames.includes("captures/Diary.md"),
+  packNames.join(","));
+r = await api("GET", "/api/highlights?action=export&format=ai-pack&includeDiary=1", { useCookie: true });
+packNames = (r.data.files || []).map((f) => f.filename);
+ok("AI Brain Pack includes Diary with includeDiary=1",
+  packNames.includes("captures/Diary.md"), packNames.join(","));
+r = await api("GET", "/api/highlights?action=export&format=ai-pack&includeCaptures=0", { useCookie: true });
+packNames = (r.data.files || []).map((f) => f.filename);
+ok("AI Brain Pack excludes all captures with includeCaptures=0",
+  !packNames.some((n) => n.startsWith("captures")), packNames.join(","));
 
 // Cross-user isolation: a second user sees none of this.
+const savedCookie = cookie;
 cookie = "";
 const other = "captures_other_" + Date.now().toString(36);
 r = await api("POST", "/api/auth/register", {
   body: { username: other, email: other + "@example.com", password: "CapturesPassw0rd!" },
 });
-const otherToken = r.data.apiToken;
+r = await api("POST", "/api/tokens", { useCookie: true, body: { label: "Other captures", scope: "captures:full" } });
+const otherToken = r.data.token;
 r = await api("GET", "/api/captures?q=glacier", { bearer: otherToken });
 ok("other user cannot see captures", r.status === 200 && r.data.length === 0, JSON.stringify(r.data).slice(0, 120));
 r = await api("GET", `/api/captures/${diaryId}`, { bearer: otherToken });
 ok("other user cannot read capture by id (404)", r.status === 404, "got " + r.status);
+
+// Adversarial regressions (Council of LLMs, 2026-12-18).
+cookie = savedCookie;
+r = await api("POST", "/api/captures", { bearer: token, body: { text: "wildcard folder probe", folderName: "%" } });
+ok("folderName '%' creates a literal % folder, not a wildcard match",
+  r.status === 201 && r.data.folderName === "%", JSON.stringify(r.data).slice(0, 160));
+r = await api("GET", "/api/captures?limit=1.5", { bearer: token });
+ok("fractional limit does not 500", r.status === 200, "got " + r.status);
+r = await api("POST", "/api/captures", {
+  bearer: token,
+  body: { text: "too many tags", tags: Array.from({ length: 51 }, (_, i) => "t" + i) },
+});
+ok("51 tags rejected with 400, not 500", r.status === 400, "got " + r.status);
+r = await api("GET", "/api/folders", { bearer: token });
+const ideasFolder = r.data.find((f) => f.name === "Ideas");
+r = await api("PATCH", `/api/folders/${ideasFolder.id}`, { bearer: token, body: { name: "Diary" } });
+ok("rename folder to existing name rejected (409)", r.status === 409, "got " + r.status);
+r = await api("PATCH", `/api/folders/${ideasFolder.id}`, { bearer: token, body: { sortOrder: 9999999999 } });
+ok("sortOrder overflow rejected with 400, not 500", r.status === 400, "got " + r.status);
+r = await api("GET", "/api/captures?action=meta", { bearer: token });
+ok("meta returns total + tag counts", r.status === 200 && r.data.total >= 4 && typeof r.data.tagCounts === "object",
+  JSON.stringify(r.data).slice(0, 160));
+const thisMonth = new Date().toISOString().slice(0, 7);
+r = await api("GET", `/api/captures?action=calendar&month=${thisMonth}`, { bearer: token });
+ok("calendar returns per-day counts", r.status === 200 && Object.values(r.data.days).reduce((a, b) => a + b, 0) >= 4,
+  JSON.stringify(r.data).slice(0, 160));
 
 // MCP server round-trip against the same local API.
 const mcp = spawn("node", [new URL("../../mcp/mind-palace-captures.mjs", import.meta.url).pathname], {

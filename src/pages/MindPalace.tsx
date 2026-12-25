@@ -528,10 +528,10 @@ type ObsidianGroupBy = "topic" | "tag" | "domain" | "source" | "all";
 
 const FORMAT_INFO: Record<ExportFormat, { label: string; desc: string; icon: string }> = {
   "ai-pack": { label: "AI Brain Pack", desc: "For NotebookLM, ChatGPT, Claude & local AI", icon: "AI" },
-  json: { label: "JSON", desc: "Structured data", icon: "{ }" },
-  markdown: { label: "Markdown", desc: "Single MD file", icon: "MD" },
-  obsidian: { label: "Obsidian", desc: "Multi-file with YAML frontmatter", icon: "Ob" },
-  "notion-csv": { label: "Notion CSV", desc: "Import-ready CSV for Notion", icon: "No" },
+  json: { label: "JSON", desc: "Full backup: highlights + recordings", icon: "{ }" },
+  markdown: { label: "Markdown", desc: "Highlights only, single MD file", icon: "MD" },
+  obsidian: { label: "Obsidian", desc: "Highlights only, YAML frontmatter", icon: "Ob" },
+  "notion-csv": { label: "Notion CSV", desc: "Highlights only, for Notion", icon: "No" },
 };
 
 const GROUPBY_INFO: Record<ObsidianGroupBy, { label: string; desc: string }> = {
@@ -545,6 +545,8 @@ const GROUPBY_INFO: Record<ObsidianGroupBy, { label: string; desc: string }> = {
 function ExportModal({ onClose }: { onClose: () => void }) {
   const [format, setFormat] = useState<ExportFormat>("ai-pack");
   const [groupBy, setGroupBy] = useState<ObsidianGroupBy>("topic");
+  const [includeCaptures, setIncludeCaptures] = useState(true);
+  const [includeDiary, setIncludeDiary] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
   const handleExport = async () => {
@@ -552,6 +554,10 @@ function ExportModal({ onClose }: { onClose: () => void }) {
     try {
       const params = new URLSearchParams({ action: "export", format });
       if (format === "obsidian") params.set("groupBy", groupBy);
+      if (format === "ai-pack") {
+        params.set("includeCaptures", includeCaptures ? "1" : "0");
+        params.set("includeDiary", includeDiary ? "1" : "0");
+      }
       const res = await fetch(`/api/highlights?${params}`, { credentials: "include" });
       if (!res.ok) {
         let msg = "Export failed. Please try again.";
@@ -560,6 +566,7 @@ function ExportModal({ onClose }: { onClose: () => void }) {
         return;
       }
       const data = await res.json();
+      if (data.warning) toast.warning(data.warning);
 
       if (data.files) {
         // Generate ZIP with multiple MD files using JSZip
@@ -612,7 +619,7 @@ function ExportModal({ onClose }: { onClose: () => void }) {
         </DialogHeader>
         <div className="space-y-5">
           <p className="text-sm text-muted-foreground">
-            Download your highlight collection. Choose a format based on where you'll use it.
+            Download your Mind Palace. Choose a format based on where you'll use it.
           </p>
 
           {/* Format selection */}
@@ -674,12 +681,38 @@ function ExportModal({ onClose }: { onClose: () => void }) {
 
           {/* AI brain pack info */}
           {format === "ai-pack" && (
-            <div className="p-3 rounded-lg bg-secondary/30 border border-border/50">
+            <div className="p-3 rounded-lg bg-secondary/30 border border-border/50 space-y-3">
               <p className="text-xs text-muted-foreground leading-relaxed">
                 <strong>Your highlights, ready for AI.</strong> A ZIP with one note per page you read, an index,
                 a <code>highlights.jsonl</code> file and a README with step-by-step instructions for NotebookLM,
                 ChatGPT / Claude Projects, Obsidian and private local AI (Ollama + AnythingLLM).
               </p>
+              <label className="flex items-start gap-2 text-xs text-muted-foreground cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeCaptures}
+                  onChange={(e) => setIncludeCaptures(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>
+                  Include <strong>Audio recordings</strong> (Ideas, Insights, Facts, Good Quotes…) as{" "}
+                  <code>captures/</code> notes in the ZIP. Anything you upload from this ZIP to an AI tool
+                  will include them.
+                </span>
+              </label>
+              <label className={`flex items-start gap-2 text-xs text-muted-foreground ${includeCaptures ? "cursor-pointer" : "opacity-50"}`}>
+                <input
+                  type="checkbox"
+                  checked={includeDiary}
+                  disabled={!includeCaptures}
+                  onChange={(e) => setIncludeDiary(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>
+                  Also include the <strong>Diary</strong> folder. Off by default — diary entries are personal
+                  and are excluded unless you tick this.
+                </span>
+              </label>
             </div>
           )}
 

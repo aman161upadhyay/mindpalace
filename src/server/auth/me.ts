@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "../../lib/db";
 import { users, apiTokens } from "../../schema";
 import { verifyJwt } from "../../lib/auth";
@@ -53,7 +53,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const tokenRows = await db
       .select({ token: apiTokens.token })
       .from(apiTokens)
-      .where(eq(apiTokens.userId, payload.userId))
+      .where(and(eq(apiTokens.userId, payload.userId), eq(apiTokens.scope, "extension")))
       .limit(1);
 
     // Notion integration fields (may not exist if migration hasn't run)

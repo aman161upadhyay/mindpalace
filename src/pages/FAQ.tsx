@@ -39,11 +39,11 @@ const FAQS: { q: string; a: string | ReactNode }[] = [
   },
   {
     q: "What is an API token and where do I find it?",
-    a: "An API token is a secret key that links the Chrome extension to your account. The extension receives it automatically when you sign in on themindpalace.org. You can also see it under Settings → API Tokens and paste it into the extension's settings by hand. Never share it — anyone who has it can save highlights to your account. Deleting a token disconnects any extension using it.",
+    a: "An API token is a secret key scoped to one surface. Extension tokens link the Chrome extension to your account (it receives one automatically when you sign in) and can only save highlights — they cannot read your Audio recordings. Separate Audio recordings tokens, created in Settings → API Tokens, let an assistant add entries (add-only) or also read and edit them (full access). Never share a token: anyone who has it can do everything its scope allows. Deleting a token disconnects anything using it.",
   },
   {
     q: "Can I use Mind Palace without the extension?",
-    a: "The extension is the primary way to capture highlights. Once saved, you can read, search, tag, and organise everything from the Mind Palace dashboard in your browser — no extension needed for that part.",
+    a: "The extension is the primary way to capture highlights. Once saved, you can read, search, tag, and organise everything from the Mind Palace dashboard in your browser — no extension needed for that part. Separately, Audio recordings (the other library on the website) holds text transcriptions of entries you dictate to an assistant such as Muse; that input path has nothing to do with the extension.",
   },
   {
     q: "How do tags work?",

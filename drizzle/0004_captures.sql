@@ -20,13 +20,19 @@ CREATE TABLE IF NOT EXISTS captures (
   body TEXT NOT NULL,
   kind VARCHAR(32) NOT NULL DEFAULT 'note',
   source VARCHAR(64) NOT NULL DEFAULT 'manual',
-  tag_ids VARCHAR(1024) NOT NULL DEFAULT '[]',
+  tag_ids TEXT NOT NULL DEFAULT '[]',
   created_at TIMESTAMP NOT NULL DEFAULT now(),
   updated_at TIMESTAMP NOT NULL DEFAULT now(),
   deleted_at TIMESTAMP
 );
 
 CREATE INDEX IF NOT EXISTS folders_user_id_idx ON folders (user_id);
+-- One folder per (user, case-insensitive name): makes auto-create race-safe.
+CREATE UNIQUE INDEX IF NOT EXISTS folders_user_name_unique ON folders (user_id, lower(name));
 CREATE INDEX IF NOT EXISTS captures_user_id_idx ON captures (user_id);
 CREATE INDEX IF NOT EXISTS captures_folder_id_idx ON captures (folder_id);
-CREATE INDEX IF NOT EXISTS captures_created_at_idx ON captures (created_at);
+CREATE INDEX IF NOT EXISTS captures_user_created_idx ON captures (user_id, deleted_at, created_at);
+
+-- Token scopes: existing tokens stay extension-only; diary access needs a
+-- dedicated captures:write / captures:full token created in Settings.
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS scope VARCHAR(32) NOT NULL DEFAULT 'extension';

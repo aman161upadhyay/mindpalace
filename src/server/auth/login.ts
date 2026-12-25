@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import bcrypt from "bcryptjs";
 import { randomBytes } from "crypto";
-import { eq, or } from "drizzle-orm";
+import { and, eq, or } from "drizzle-orm";
 import { db } from "../../lib/db";
 import { users, apiTokens } from "../../schema";
 import { signJwt, setSessionCookie } from "../../lib/auth";
@@ -44,7 +44,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const existingTokens = await db
       .select()
       .from(apiTokens)
-      .where(eq(apiTokens.userId, user.id))
+      .where(and(eq(apiTokens.userId, user.id), eq(apiTokens.scope, "extension")))
       .limit(1);
 
     let apiToken: string;

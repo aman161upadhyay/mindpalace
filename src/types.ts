@@ -58,7 +58,8 @@ export interface Capture {
 // Helper to parse tagIds
 export function parseTagIds(tagIds: string): number[] {
   try {
-    return JSON.parse(tagIds) as number[];
+    const parsed = JSON.parse(tagIds);
+    return Array.isArray(parsed) ? parsed.filter((n) => Number.isInteger(n)) : [];
   } catch {
     return [];
   }

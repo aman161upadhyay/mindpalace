@@ -144,12 +144,12 @@ function useTokens() {
     fetchTokens();
   }, [fetchTokens]);
 
-  const createToken = async (label: string) => {
+  const createToken = async (label: string, scope = "extension") => {
     const res = await fetch("/api/tokens", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "include",
-      body: JSON.stringify({ label }),
+      body: JSON.stringify({ label, scope }),
     });
     if (res.ok) {
       await fetchTokens();
@@ -406,6 +406,7 @@ export default function Settings() {
   const [, navigate] = useLocation();
   const { tokens, loading: tokensLoading, createToken, deleteToken } = useTokens();
   const [creating, setCreating] = useState(false);
+  const [newTokenScope, setNewTokenScope] = useState("extension");
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [dailyEmail, setDailyEmail] = useState(true);
   const [dailyEmailSaving, setDailyEmailSaving] = useState(false);
@@ -451,7 +452,13 @@ export default function Settings() {
 
   const handleCreateToken = async () => {
     setCreating(true);
-    await createToken("Chrome Extension");
+    const label =
+      newTokenScope === "extension"
+        ? "Chrome Extension"
+        : newTokenScope === "captures:write"
+          ? "Audio recordings (add only)"
+          : "Audio recordings (full)";
+    await createToken(label, newTokenScope);
     setCreating(false);
   };
 
@@ -646,17 +653,31 @@ export default function Settings() {
             <div>
               <h2 className="text-lg font-semibold">API Tokens</h2>
               <p className="text-sm text-muted-foreground mt-0.5">
-                Use these tokens to authenticate the Chrome extension with your account.
+                Each token only grants its own surface: extension tokens save highlights and cannot
+                read your Audio recordings; recordings tokens let an assistant (Muse, MCP) add
+                entries, or with full access also read and edit them.
               </p>
             </div>
-            <Button size="sm" onClick={handleCreateToken} disabled={creating}>
+            <div className="flex items-center gap-2 shrink-0">
+              <select
+                value={newTokenScope}
+                onChange={(e) => setNewTokenScope(e.target.value)}
+                className="h-9 rounded-lg border border-border bg-secondary/50 px-2 text-sm"
+                aria-label="New token type"
+              >
+                <option value="extension">Chrome extension</option>
+                <option value="captures:write">Audio recordings — add only</option>
+                <option value="captures:full">Audio recordings — full access</option>
+              </select>
+              <Button size="sm" onClick={handleCreateToken} disabled={creating}>
               {creating ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
                 <Plus className="w-3.5 h-3.5" />
               )}
-              New Token
-            </Button>
+                New Token
+              </Button>
+            </div>
           </div>
 
           <div className="space-y-3">
@@ -670,7 +691,7 @@ export default function Settings() {
                 <Key className="w-8 h-8 text-muted-foreground mx-auto mb-2" />
                 <p className="text-sm text-muted-foreground">No API tokens yet.</p>
                 <p className="text-xs text-muted-foreground mt-1">
-                  Create a token to connect the Chrome extension.
+                  Create a token to connect the Chrome extension or an assistant.
                 </p>
               </div>
             ) : (
@@ -681,7 +702,16 @@ export default function Settings() {
                 >
                   <Key className="w-4 h-4 text-primary shrink-0" />
                   <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium">{t.label ?? "Chrome Extension"}</p>
+                    <p className="text-sm font-medium">
+                      {t.label ?? "Chrome Extension"}{" "}
+                      <span className="text-[11px] font-normal px-1.5 py-0.5 rounded bg-primary/10 text-primary align-middle">
+                        {t.scope === "captures:full"
+                          ? "recordings · full"
+                          : t.scope === "captures:write"
+                            ? "recordings · add only"
+                            : "extension"}
+                      </span>
+                    </p>
                     <p className="text-xs font-mono text-muted-foreground truncate mt-0.5">
                       {t.token.slice(0, 10)}•••••••••••••{t.token.slice(-4)}
                     </p>
@@ -701,7 +731,7 @@ export default function Settings() {
                         <Copy className="w-4 h-4 text-muted-foreground" />
                       )}
                     </button>
-                    {connected && (
+                    {connected && (!t.scope || t.scope === "extension") && (
                       <button
                         className="w-8 h-8 rounded-md flex items-center justify-center hover:bg-primary/20 transition-colors"
                         onClick={() => handleQuickConfigure(t.token)}

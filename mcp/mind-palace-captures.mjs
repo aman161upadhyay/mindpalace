@@ -5,7 +5,8 @@
 // diary entries, ideas, insights, notes about power or people — organised
 // in folders with tags, separate from web highlights.
 //
-// Setup: create an API token in Mind Palace → Settings → API tokens, then
+// Setup: create an Audio recordings token (captures:write for add-only, or
+// captures:full to also search) in Mind Palace → Settings → API tokens, then
 // run this server with it in the environment (never commit the token):
 //
 //   MIND_PALACE_API_TOKEN=hc_… node mcp/mind-palace-captures.mjs
@@ -15,7 +16,22 @@
 
 import { createInterface } from "node:readline";
 
-const BASE_URL = (process.env.MIND_PALACE_BASE_URL || "https://themindpalace.org").replace(/\/$/, "");
+function resolveBaseUrl() {
+  const raw = (process.env.MIND_PALACE_BASE_URL || "https://themindpalace.org").replace(/\/+$/, "");
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`MIND_PALACE_BASE_URL is not a valid URL: ${raw}`);
+  }
+  const isLocal = ["localhost", "127.0.0.1", "::1"].includes(url.hostname);
+  if (url.protocol !== "https:" && !isLocal) {
+    // The API token travels in the Authorization header; never send it in clear.
+    throw new Error("MIND_PALACE_BASE_URL must use https (http is allowed only for localhost).");
+  }
+  return raw;
+}
+const BASE_URL = resolveBaseUrl();
 const API_TOKEN = process.env.MIND_PALACE_API_TOKEN || "";
 
 const TOOLS = [
@@ -80,6 +96,7 @@ async function api(path, init = {}) {
   }
   const res = await fetch(`${BASE_URL}${path}`, {
     ...init,
+    signal: AbortSignal.timeout(30_000),
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${API_TOKEN}`,
@@ -120,12 +137,17 @@ async function callTool(name, args = {}) {
   if (name === "search_mind_palace_captures") {
     const params = new URLSearchParams();
     if (args.query) params.set("q", String(args.query));
-    params.set("limit", String(Math.min(Math.max(Number(args.limit) || 20, 1), 100)));
-    let captures = await api(`/api/captures?${params.toString()}`);
+    params.set("limit", String(Math.min(Math.max(Math.floor(Number(args.limit)) || 20, 1), 100)));
     if (args.folder) {
-      const wanted = String(args.folder).toLowerCase();
-      captures = captures.filter((c) => (c.folderName || "").toLowerCase() === wanted);
+      // Resolve the folder server-side: filtering after a newest-N fetch
+      // would miss older entries in that folder entirely.
+      const folders = await api("/api/folders");
+      const wanted = String(args.folder).trim().toLowerCase();
+      const folder = folders.find((f) => f.name.toLowerCase() === wanted);
+      if (!folder) return `No folder named “${args.folder}”. Folders: ${folders.map((f) => f.name).join(", ")}`;
+      params.set("folderId", String(folder.id));
     }
+    const captures = await api(`/api/captures?${params.toString()}`);
     if (!captures.length) return "No captures matched.";
     return captures
       .map((c) => {
@@ -138,6 +160,8 @@ async function callTool(name, args = {}) {
 
   throw new Error(`Unknown tool: ${name}`);
 }
+
+const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18"];
 
 function send(message) {
   process.stdout.write(JSON.stringify(message) + "\n");
@@ -152,6 +176,11 @@ rl.on("line", async (line) => {
   try {
     message = JSON.parse(trimmed);
   } catch {
+    send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+    return;
+  }
+  if (Array.isArray(message) || !message || typeof message !== "object") {
+    send({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request: batching is not supported" } });
     return;
   }
 
@@ -164,7 +193,9 @@ rl.on("line", async (line) => {
         jsonrpc: "2.0",
         id,
         result: {
-          protocolVersion: params?.protocolVersion || "2024-11-05",
+          protocolVersion: SUPPORTED_PROTOCOL_VERSIONS.includes(params?.protocolVersion)
+            ? params.protocolVersion
+            : "2024-11-05",
           capabilities: { tools: {} },
           serverInfo: { name: "mind-palace-captures", version: "1.0.0" },
         },

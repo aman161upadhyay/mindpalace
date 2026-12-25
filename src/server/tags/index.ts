@@ -86,12 +86,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               )
             );
           for (const c of capturesToUpdate) {
-            const tagIds = JSON.parse(c.tagIds || "[]");
-            if (Array.isArray(tagIds) && tagIds.includes(id)) {
-              await db
-                .update(captures)
-                .set({ tagIds: JSON.stringify(tagIds.filter((tid: number) => tid !== id)) })
-                .where(eq(captures.id, c.id));
+            try {
+              const tagIds = JSON.parse(c.tagIds || "[]");
+              if (Array.isArray(tagIds) && tagIds.includes(id)) {
+                await db
+                  .update(captures)
+                  .set({ tagIds: JSON.stringify(tagIds.filter((tid: number) => tid !== id)) })
+                  .where(eq(captures.id, c.id));
+              }
+            } catch (e) {
+              console.error(`Failed to cleanup tag ${id} from capture ${c.id}:`, e);
             }
           }
         } catch (e) {

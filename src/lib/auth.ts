@@ -89,7 +89,14 @@ export async function getAuthUserIdFromVercelReq(req: VercelRequest): Promise<nu
   for (const pair of cookieHeader.split(";")) {
     const [key, ...rest] = pair.split("=");
     const k = key?.trim();
-    if (k) cookies[k] = decodeURIComponent(rest.join("=").trim());
+    if (k) {
+      const raw = rest.join("=").trim();
+      try {
+        cookies[k] = decodeURIComponent(raw);
+      } catch {
+        cookies[k] = raw; // malformed encoding: keep raw, JWT verify will reject
+      }
+    }
   }
   const token = cookies["hc_session"];
   if (!token) return null;
