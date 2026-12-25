@@ -123,6 +123,32 @@ separate app), after Hazel read the whole repo and presented a design:
 
 > push it to the git branch
 
+### 2026-12-25 22:59:24Z (16:59 America/Chicago) — extensive AI-brain research request
+
+> i want you to do extensive research online. i wish to make this an application that helps people build their AI brains and maintain them - so there should be functionalities to add your files, meeting notes, etc. to it. Connect granola/wispr flow, and other similar apps which need to be connected to mindpalace for it to be a useful aI brain management and builder app. come up with the research over what needs to be done. 
+> So what I want you to do is look at how people have built applications online to create their AI brain What are the best practices? How to manage those things? And bring them in I want you to look at all applications, look at reviews, look at what's going to stand out. This is going to be something that will be useful for me 10 years from now, 15 years from now, where I've accumulated all the wealth of knowledge I have read online, or I have spoken into some app and pushed it to Mind Palace. Or I have, let's say, copy pasted a lot of highlights from a Kindle book or from another file or a list of quotes or maybe I'll add images extract quotes from the images and add it to Mind Palace. So that's how I want you to think about it. How to make this essentially something that builds and adds on to the Mind Palace in a very refined seamless way. I want you to also do research on what should not happen for example, it should not end up using creating too many data points it should be connected with each other so that it's searchable. So that the quality is maintained and the AI agents don't get confused when they ingest this AI brain. They don't have too much information. Although I'm not worried about that because all of this input everything that will be added to Mind Palace through this through this application will be selected by me. So it will obviously the volume of it will obviously be very, very low. So I don't want to be concerned with this. issue but apart from the size not being a problem for AI agents I want you to focus on other things which will make this very easily digestible, and the best practices that people have done to do something like this. Also, there might be variety of different apps for example, I know there's an app to get highlights from Kindle Readera something like that. I want you to figure out Readwise, sorry. I wanted to figure out all such apps which can be used, other ideas that people have used and compile it in a new document. Spend as many tokens I want you to burn a lot of tokens doing research, use Chrome if you want to parse websites which don't allow API access like Reddit Twitter, etc. So parse it like humans and collect all the research on best practices you can find around building an application like this.
+
+**Research output location (for other agents):** the research document
+produced from the prompt above will be **`AI_BRAIN_RESEARCH.md` at the
+root of this repo on the `audio-input` branch**
+(https://github.com/aman161upadhyay/mindpalace/blob/audio-input/AI_BRAIN_RESEARCH.md),
+with a workspace copy at
+`~/workspace/your_files/mind-palace-ai-brain-research.md` in Hazel's
+workspace. Six parallel research streams were launched 2026-12-25:
+(1) AI-brain/PKM best practices and 10–15 year longevity,
+(2) competitor apps/reviews/what stands out,
+(3) capture integrations (Granola, Wispr Flow, Readwise, Kindle, etc.)
+and their APIs, (4) ingestion/OCR/dedupe/metadata/agent-digestible design,
+(5) community practice and failures (Reddit/HN/X),
+(6) product strategy, architecture, and phased roadmap.
+If `AI_BRAIN_RESEARCH.md` is not yet on the branch, the research is still
+in progress — check this chat / Hazel's workspace copy before assuming it
+doesn't exist.
+
+### 2026-12-25 22:59:48Z (16:59 America/Chicago) — record the research prompt here
+
+> Again add the above prompt verbatim in the context file and add the location and file name of the research that you will produce in the context file as well so that my other agents have access to this. and have visibility into this.
+
 ### Related earlier instruction (different chat, still relevant)
 
 - **2026-12-02:** Aman wants an MCP that automatically logs **all** his
@@ -747,6 +773,17 @@ exists precisely so this doesn't matter.
   (25 files), verified via commit list; local checkout reset clean to
   `origin/audio-input`; snapshot sync record appended. Aman then asked
   for this running context file.
+- **2026-12-25 16:54 −06** — Aman: "push it to the git branch" —
+  `RUNNING_CONTEXT.md` committed to repo root on `audio-input` (`cc11ce8`).
+- **2026-12-25 16:59 −06** — Aman requested extensive online research on
+  turning Mind Palace into an AI-brain builder/manager app (files, meeting
+  notes, Granola/Wispr Flow/Readwise/Kindle/image-quote capture, best
+  practices, anti-patterns, 10–15 year usefulness; verbatim in §2) and
+  asked for that prompt + the research location to be recorded here.
+  Research output: **`AI_BRAIN_RESEARCH.md`** at repo root on
+  `audio-input` (workspace copy:
+  `~/workspace/your_files/mind-palace-ai-brain-research.md`). Six parallel
+  research streams launched; document pending at time of writing.
 
 ---
 
